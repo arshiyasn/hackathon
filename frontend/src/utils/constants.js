@@ -133,8 +133,19 @@ export const STATUS_STYLES = {
   },
 };
 
+export const FEEDBACK_CATEGORIES = [
+  { value: 'complaint_registration', label: 'Complaint Registration' },
+  { value: 'complaint_resolution', label: 'Complaint Resolution' },
+  { value: 'staff_behaviour', label: 'Staff Behaviour' },
+  { value: 'officer_response', label: 'Officer Response' },
+  { value: 'website_experience', label: 'Website Experience' },
+  { value: 'ai_verification', label: 'AI Verification' },
+  { value: 'other', label: 'Other' },
+];
+
 export const PRIORITY_STYLES = {
   low: { bg: 'bg-slate-100', text: 'text-slate-700', border: 'border-slate-200', label: 'Low' },
+  normal: { bg: 'bg-blue-50', text: 'text-blue-700', border: 'border-blue-200', label: 'Normal' },
   medium: { bg: 'bg-blue-50', text: 'text-blue-700', border: 'border-blue-200', label: 'Medium' },
   high: { bg: 'bg-amber-50', text: 'text-amber-800', border: 'border-amber-200', label: 'High' },
   urgent: { bg: 'bg-orange-50', text: 'text-orange-700', border: 'border-orange-200', label: 'Urgent' },
@@ -151,8 +162,38 @@ export const CATEGORY_COLORS = {
   'Other Civic Issues': '#64748B',
 };
 
+export const ANDHRA_PRADESH_DISTRICTS = [
+  'Alluri Sitharama Raju',
+  'Anakapalli',
+  'Ananthapuramu',
+  'Annamayya',
+  'Bapatla',
+  'Chittoor',
+  'Dr. B. R. Ambedkar Konaseema',
+  'East Godavari',
+  'Eluru',
+  'Guntur',
+  'Kakinada',
+  'Krishna',
+  'Kurnool',
+  'Nandyal',
+  'NTR',
+  'Palnadu',
+  'Parvathipuram Manyam',
+  'Prakasam',
+  'Sri Potti Sriramulu Nellore',
+  'Sri Sathya Sai',
+  'Srikakulam',
+  'Tirupati',
+  'Visakhapatnam',
+  'Vizianagaram',
+  'West Godavari',
+  'YSR Kadapa',
+];
+
 export const ROLE_HOME_ROUTE = {
   citizen: '/dashboard',
   officer: '/officer',
   admin: '/admin',
+  super_admin: '/super-admin',
 };

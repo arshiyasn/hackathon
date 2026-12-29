@@ -2,13 +2,11 @@ import { useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { LogOut, Menu, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { useLanguage } from '../../context/LanguageContext';
 import { BrandLogo } from '../common/BrandLogo';
 import { NotificationBell } from '../common/NotificationBell';
 
 export function DashboardLayout({ title, subtitle, navItems, children, headerAction }) {
   const { user, logout } = useAuth();
-  const { lang, setLang } = useLanguage();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
@@ -138,14 +136,6 @@ export function DashboardLayout({ title, subtitle, navItems, children, headerAct
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setLang(lang === 'en' ? 'te' : 'en')}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 bg-slate-50 text-navy hover:bg-slate-100"
-              title="Switch language (English / Telugu)"
-            >
-              {lang === 'en' ? 'తెలుగు' : 'EN'}
-            </button>
             <NotificationBell />
             {headerAction}
           </div>

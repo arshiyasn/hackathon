@@ -7,6 +7,7 @@ import {
   Loader2,
   Lock,
   Mail,
+  MapPin,
   Phone,
   ShieldCheck,
   User,
@@ -14,9 +15,10 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { authService } from '../../services/authService';
+import { regionService } from '../../services/regionService';
 import { BrandLogo } from '../../components/common/BrandLogo';
 import { ErrorBanner } from '../../components/common/States';
-import { ROLE_HOME_ROUTE } from '../../utils/constants';
+import { ANDHRA_PRADESH_DISTRICTS, ROLE_HOME_ROUTE } from '../../utils/constants';
 import { extractErrorMessage } from '../../utils/formatters';
 
 const LOGIN_ROLES = [
@@ -44,7 +46,16 @@ const LOGIN_ROLES = [
 ];
 
 const EMPTY_LOGIN_FORM = { email: '', password: '' };
-const EMPTY_REGISTER_FORM = { full_name: '', email: '', phone: '', password: '' };
+const EMPTY_REGISTER_FORM = {
+  full_name: '',
+  email: '',
+  phone: '',
+  password: '',
+  district: '',
+  municipality_id: '',
+  ward_id: '',
+  residential_address: '',
+};
 const GOOGLE_GSI_SRC = 'https://accounts.google.com/gsi/client';
 
 function GoogleLogo({ className = 'w-5 h-5' }) {
@@ -110,8 +121,116 @@ export function AuthPage({ defaultTab = 'login' }) {
 
   const [loginForm, setLoginForm] = useState(EMPTY_LOGIN_FORM);
   const [registerForm, setRegisterForm] = useState(EMPTY_REGISTER_FORM);
+  const [hierarchy, setHierarchy] = useState({
+    districts: ANDHRA_PRADESH_DISTRICTS,
+    municipalities: [],
+  });
+  const [districtMunis, setDistrictMunis] = useState([]);
+  const [municipalityWards, setMunicipalityWards] = useState([]);
+  const [loadingMunis, setLoadingMunis] = useState(false);
+  const [loadingWards, setLoadingWards] = useState(false);
+  const [regionApiError, setRegionApiError] = useState('');
+  const [regionChoices, setRegionChoices] = useState(null);
+  const [selectedRegionId, setSelectedRegionId] = useState('');
   const googleFallbackRef = useRef(null);
   const selectedRoleRef = useRef(selectedRole);
+
+  useEffect(() => {
+    let active = true;
+    regionService
+      .getHierarchy({ include_wards: 1 })
+      .then((data) => {
+        if (!active) return;
+        const apiDistricts =
+          Array.isArray(data?.districts) && data.districts.length === 26
+            ? data.districts
+            : ANDHRA_PRADESH_DISTRICTS;
+        setHierarchy({
+          districts: apiDistricts,
+          municipalities: Array.isArray(data?.municipalities) ? data.municipalities : [],
+        });
+        setRegionApiError('');
+      })
+      .catch((err) => {
+        if (!active) return;
+        setHierarchy((prev) => ({ ...prev, districts: ANDHRA_PRADESH_DISTRICTS }));
+        setRegionApiError(
+          extractErrorMessage(
+            err,
+            'Could not load municipalities from the server. Ensure the latest Flask backend is running.'
+          )
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load municipalities strictly when a district is selected
+  useEffect(() => {
+    if (!registerForm.district) {
+      setDistrictMunis([]);
+      setMunicipalityWards([]);
+      return;
+    }
+    let active = true;
+    setLoadingMunis(true);
+    regionService
+      .getHierarchy({ district: registerForm.district, include_wards: 1 })
+      .then((data) => {
+        if (!active) return;
+        setDistrictMunis(Array.isArray(data?.municipalities) ? data.municipalities : []);
+        setRegionApiError('');
+      })
+      .catch(() => {
+        if (!active) return;
+        // Local fallback from already loaded AP hierarchy if API call fails transiently
+        const local = hierarchy.municipalities.filter(
+          (m) => (m.district || '').toLowerCase() === registerForm.district.toLowerCase()
+        );
+        setDistrictMunis(local);
+      })
+      .finally(() => {
+        if (active) setLoadingMunis(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [registerForm.district, hierarchy.municipalities]);
+
+  // Load wards strictly when a municipality is selected
+  useEffect(() => {
+    if (!registerForm.municipality_id) {
+      setMunicipalityWards([]);
+      return;
+    }
+    let active = true;
+    setLoadingWards(true);
+    regionService
+      .getMunicipalityWards(registerForm.municipality_id)
+      .then((data) => {
+        if (!active) return;
+        setMunicipalityWards(Array.isArray(data?.wards) ? data.wards : []);
+      })
+      .catch(() => {
+        if (!active) return;
+        const found = districtMunis.find(
+          (m) => String(m.id) === String(registerForm.municipality_id)
+        );
+        setMunicipalityWards(found?.wards || []);
+      })
+      .finally(() => {
+        if (active) setLoadingWards(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [registerForm.municipality_id, districtMunis]);
+
+  const availableDistricts =
+    hierarchy.districts?.length > 0 ? hierarchy.districts : ANDHRA_PRADESH_DISTRICTS;
+  const availableMunis = districtMunis;
+  const availableWards = municipalityWards;
 
   useEffect(() => {
     selectedRoleRef.current = selectedRole;
@@ -158,6 +277,9 @@ export function AuthPage({ defaultTab = 'login' }) {
 
   const {
     login,
+    adminLogin,
+    officerLogin,
+    setActiveRegion,
     loginWithGoogle,
     logout,
     register,
@@ -283,13 +405,59 @@ export function AuthPage({ defaultTab = 'login' }) {
     }
     setSubmitting(true);
     try {
+      if (selectedRole === 'admin') {
+        const data = await adminLogin({
+          email: loginForm.email.trim(),
+          password: loginForm.password,
+        });
+        if (data.user.must_change_password) {
+          toast.info('Security requirement: please change your initial password now.');
+          navigate('/profile', { replace: true });
+          return;
+        }
+        if (data.user.role === 'super_admin') {
+          toast.success(`Welcome back, ${data.user.full_name}!`);
+          navigate('/super-admin', { replace: true });
+          return;
+        }
+        const regions = data.authorized_regions || data.user.authorized_regions || [];
+        if (regions.length === 0) {
+          logout();
+          setError('No authorized regions are assigned to this administrator account.');
+          return;
+        }
+        if (regions.length === 1) {
+          setActiveRegion(regions[0].municipality_id || regions[0].id);
+          toast.success(`Welcome back, ${data.user.full_name}!`);
+          navigate('/admin', { replace: true });
+          return;
+        }
+        setRegionChoices(regions);
+        setSelectedRegionId(String(regions[0].municipality_id || regions[0].id));
+        return;
+      }
+
+      if (selectedRole === 'officer') {
+        const data = await officerLogin({
+          email: loginForm.email.trim(),
+          password: loginForm.password,
+        });
+        if (data.user.must_change_password) {
+          toast.info('Security requirement: please change your temporary password now.');
+          navigate('/profile', { replace: true });
+          return;
+        }
+        toast.success(`Welcome back, ${data.user.full_name}!`);
+        navigate('/officer', { replace: true });
+        return;
+      }
+
       const data = await login({
         email: loginForm.email.trim(),
         password: loginForm.password,
         expected_role: selectedRole,
       });
 
-      // Defense-in-depth check: never permit signing in under a different role
       if (data.user.role !== selectedRole) {
         logout();
         const actualLabel =
@@ -304,7 +472,13 @@ export function AuthPage({ defaultTab = 'login' }) {
       const redirectTo = ROLE_HOME_ROUTE[data.user.role] || '/dashboard';
       navigate(redirectTo, { replace: true });
     } catch (err) {
-      setError(extractErrorMessage(err, 'Invalid email or password.'));
+      if (err?.response?.status === 404) {
+        setError(
+          'Login API endpoint returned 404 (not found). Please restart the Flask backend server from D:\\yukthi\\backend so the latest routes are loaded.'
+        );
+      } else {
+        setError(extractErrorMessage(err, 'Invalid email or password.'));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -321,15 +495,34 @@ export function AuthPage({ defaultTab = 'login' }) {
       setError('Password must be at least 6 characters.');
       return;
     }
+    if (!registerForm.district) {
+      setError('Please select your Andhra Pradesh district.');
+      return;
+    }
+    if (!registerForm.municipality_id) {
+      setError('Please select your Municipality / Municipal Corporation.');
+      return;
+    }
+    if (registerForm.residential_address.trim().length < 5) {
+      setError('Please enter your residential address.');
+      return;
+    }
     setSubmitting(true);
     try {
-      const data = await register({
+      const selectedWard = availableWards.find((w) => String(w.id) === String(registerForm.ward_id));
+      const payload = {
         full_name: registerForm.full_name.trim(),
         email: registerForm.email.trim(),
         phone: registerForm.phone.trim() || null,
         password: registerForm.password,
-      });
-      toast.success('Account created! Welcome to CivicFix AI.');
+        district: registerForm.district,
+        municipality_id: Number(registerForm.municipality_id),
+        ward_id: registerForm.ward_id ? Number(registerForm.ward_id) : null,
+        ward_name: selectedWard?.name || null,
+        residential_address: registerForm.residential_address.trim(),
+      };
+      const data = await register(payload);
+      toast.success('Account created and Andhra Pradesh jurisdiction verified!');
       navigate(ROLE_HOME_ROUTE[data.user.role] || '/dashboard', { replace: true });
     } catch (err) {
       setError(extractErrorMessage(err, 'Unable to create your account.'));
@@ -427,7 +620,56 @@ export function AuthPage({ defaultTab = 'login' }) {
           )}
 
           {tab === 'login' ? (
-            showForgot ? (
+            regionChoices ? (
+              <div className="space-y-4">
+                <h3 className="font-heading text-lg font-bold text-navy">Select Authorized Region</h3>
+                <p className="text-xs text-slate-600">
+                  Choose one of your assigned municipalities to open the administrator dashboard.
+                </p>
+                <div className="space-y-2">
+                  {regionChoices.map((r) => {
+                    const rid = String(r.municipality_id || r.id);
+                    const active = selectedRegionId === rid;
+                    return (
+                      <button
+                        key={rid}
+                        type="button"
+                        onClick={() => setSelectedRegionId(rid)}
+                        className={`w-full text-left px-4 py-3 rounded-xl border text-xs flex items-center gap-2.5 ${
+                          active ? 'bg-teal-50 border-civic-teal text-navy ring-2 ring-civic-teal/20' : 'border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <MapPin className="w-4 h-4 text-civic-teal shrink-0" />
+                        <div>
+                          <div className="font-heading font-semibold text-sm">{r.name}</div>
+                          <div className="text-slate-500">{[r.city, r.district, r.state].filter(Boolean).join(', ')}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveRegion(selectedRegionId);
+                    navigate('/admin', { replace: true });
+                  }}
+                  className="w-full py-3 rounded-xl font-semibold text-sm text-white bg-civic-teal hover:bg-civic-teal-dark"
+                >
+                  Open Region Dashboard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    logout();
+                    setRegionChoices(null);
+                  }}
+                  className="w-full text-xs font-semibold text-slate-500 hover:text-navy"
+                >
+                  Cancel & Sign Out
+                </button>
+              </div>
+            ) : showForgot ? (
               <form
                 key="forgot-form"
                 onSubmit={async (e) => {
@@ -555,9 +797,9 @@ export function AuthPage({ defaultTab = 'login' }) {
                       <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
                         id="login-email"
-                        name="username"
+                        name="civicfix_login_email"
                         type="email"
-                        autoComplete="username"
+                        autoComplete="off"
                         readOnly={!loginUnlocked}
                         onFocus={() => setLoginUnlocked(true)}
                         onMouseDown={() => setLoginUnlocked(true)}
@@ -579,9 +821,9 @@ export function AuthPage({ defaultTab = 'login' }) {
                       <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                       <input
                         id="login-password"
-                        name="password"
+                        name="civicfix_login_password"
                         type={showPassword ? 'text' : 'password'}
-                        autoComplete="current-password"
+                        autoComplete="new-password"
                         readOnly={!loginUnlocked}
                         onFocus={() => setLoginUnlocked(true)}
                         onMouseDown={() => setLoginUnlocked(true)}
@@ -784,6 +1026,110 @@ export function AuthPage({ defaultTab = 'login' }) {
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
+                </div>
+              </div>
+
+              {/* Andhra Pradesh District / Municipality / Ward Selection (no Country, State, Postal Code, or extra location button) */}
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5">
+                <div className="text-xs font-semibold text-navy flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-civic-teal" />
+                  Registered Jurisdiction (Andhra Pradesh)
+                </div>
+
+                {regionApiError && (
+                  <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-800">
+                    {regionApiError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">District *</label>
+                    <select
+                      required
+                      value={registerForm.district}
+                      onChange={(e) =>
+                        setRegisterForm({
+                          ...registerForm,
+                          district: e.target.value,
+                          municipality_id: '',
+                          ward_id: '',
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                    >
+                      <option value="">Select District</option>
+                      {availableDistricts.map((d) => (
+                        <option key={d} value={d}>{d}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Municipality / Municipal Corporation *</label>
+                    <select
+                      required
+                      disabled={!registerForm.district || loadingMunis}
+                      value={registerForm.municipality_id}
+                      onChange={(e) =>
+                        setRegisterForm({
+                          ...registerForm,
+                          municipality_id: e.target.value,
+                          ward_id: '',
+                        })
+                      }
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white disabled:bg-slate-100"
+                    >
+                      <option value="">
+                        {!registerForm.district
+                          ? 'Select a district first'
+                          : loadingMunis
+                            ? 'Loading municipalities...'
+                            : availableMunis.length === 0
+                              ? `No municipalities configured for ${registerForm.district}`
+                              : 'Select Municipality'}
+                      </option>
+                      {availableMunis.map((m) => (
+                        <option key={m.id} value={m.id}>{m.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Ward Number / Name</label>
+                    <select
+                      disabled={!registerForm.municipality_id || loadingWards}
+                      value={registerForm.ward_id}
+                      onChange={(e) => setRegisterForm({ ...registerForm, ward_id: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white disabled:bg-slate-100"
+                    >
+                      <option value="">
+                        {!registerForm.municipality_id
+                          ? 'Select a municipality first'
+                          : loadingWards
+                            ? 'Loading wards...'
+                            : availableWards.length === 0
+                              ? 'No wards configured for this municipality'
+                              : 'Select Ward'}
+                      </option>
+                      {availableWards.map((w) => (
+                        <option key={w.id} value={w.id}>{w.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Residential Address *</label>
+                    <input
+                      type="text"
+                      required
+                      value={registerForm.residential_address}
+                      onChange={(e) => setRegisterForm({ ...registerForm, residential_address: e.target.value })}
+                      placeholder="House No, Street, Locality"
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
+                    />
+                  </div>
                 </div>
               </div>
 

@@ -11,10 +11,12 @@ import {
   Download,
   FileText,
   Flame,
+  Globe2,
   HardDrive,
   LayoutDashboard,
   ListChecks,
   MapPin,
+  MessageSquare,
   Plus,
   RefreshCw,
   Search,
@@ -26,6 +28,7 @@ import {
   TrendingUp,
   UserCheck,
   Users,
+  Zap,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
 import { StatCard } from '../../components/common/StatCard';
@@ -56,6 +59,14 @@ import {
   SettingsSection,
   StorageSection,
 } from '../../components/admin/AdminPlatformSections';
+import {
+  AdminFeedbackSection,
+  AiApproveButton,
+  IntelligentQueueSection,
+  RegionChangeRequestsSection,
+  RegionalSettingsSection,
+} from '../../components/admin/AdminRegionSections';
+import { useAuth } from '../../context/AuthContext';
 import { platformService } from '../../services/platformService';
 import { analyticsService } from '../../services/analyticsService';
 import { complaintService } from '../../services/complaintService';
@@ -69,6 +80,7 @@ import { CIVIC_CATEGORIES, COMPLAINT_STATUSES, PRIORITY_OPTIONS } from '../../ut
 import { exportComplaintsToCsv, extractErrorMessage, formatDate } from '../../utils/formatters';
 
 export function AdminDashboardPage() {
+  const { authorizedRegions, activeRegionId, activeRegion, setActiveRegion, isSuperAdmin } = useAuth();
   const toast = useToast();
   const [activeTab, setActiveTab] = useState('overview');
   const [dashboard, setDashboard] = useState(null);
@@ -97,12 +109,13 @@ export function AdminDashboardPage() {
     setLoading(true);
     setError('');
     try {
+      const regionParams = activeRegionId ? { municipality_id: activeRegionId } : {};
       const [dashRes, listRes, deptRes, staffRes, mapRes] = await Promise.all([
-        analyticsService.getAdminDashboard(),
-        complaintService.list({ per_page: 100 }),
-        departmentService.list(true),
-        staffService.list(),
-        mapService.getGeoJson(),
+        analyticsService.getAdminDashboard(regionParams),
+        complaintService.list({ per_page: 100, ...regionParams }),
+        departmentService.list(true, regionParams),
+        staffService.list(regionParams),
+        mapService.getGeoJson(regionParams),
       ]);
       setDashboard(dashRes);
       setComplaints(listRes.complaints || []);
@@ -114,7 +127,7 @@ export function AdminDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeRegionId]);
 
   useEffect(() => {
     loadAll();
@@ -244,12 +257,15 @@ export function AdminDashboardPage() {
 
   const navItems = [
     { label: 'Overview', icon: LayoutDashboard, active: activeTab === 'overview', onClick: () => setActiveTab('overview') },
+    { label: 'Complaint Queue', icon: Zap, active: activeTab === 'queue', onClick: () => setActiveTab('queue'), badge: complaints.filter((c) => !['resolved', 'rejected', 'withdrawn'].includes(c.status)).length },
     { label: 'Manage Complaints', icon: ListChecks, active: activeTab === 'complaints', onClick: () => setActiveTab('complaints'), badge: complaints.length },
     { label: 'Authorized Map', to: '/map', icon: MapPin },
     { label: 'AI Verification', icon: ShieldCheck, active: activeTab === 'ai', onClick: () => setActiveTab('ai'), badge: aiQueue.length },
     { label: 'Human Review', icon: AlertTriangle, active: activeTab === 'review', onClick: () => setActiveTab('review'), badge: humanReviewQueue.length },
     { label: 'SLA Escalations', icon: ShieldAlert, active: activeTab === 'escalations', onClick: () => setActiveTab('escalations'), badge: dashboard?.kpis?.overdue_complaints || undefined },
     { label: 'Duplicate Review', icon: CopyCheck, active: activeTab === 'duplicates', onClick: () => setActiveTab('duplicates') },
+    { label: 'Feedback', icon: MessageSquare, active: activeTab === 'feedback', onClick: () => setActiveTab('feedback') },
+    { label: 'Region Changes', icon: Globe2, active: activeTab === 'region-changes', onClick: () => setActiveTab('region-changes') },
     { label: 'Hotspots', icon: Flame, active: activeTab === 'hotspots', onClick: () => setActiveTab('hotspots') },
     { label: 'Citizens', icon: UserCheck, active: activeTab === 'citizens', onClick: () => setActiveTab('citizens') },
     { label: 'Staff Management', icon: Users, active: activeTab === 'staff', onClick: () => setActiveTab('staff'), badge: staffList.length },
@@ -257,9 +273,15 @@ export function AdminDashboardPage() {
     { label: 'Departments', icon: Building2, active: activeTab === 'departments', onClick: () => setActiveTab('departments') },
     { label: 'Categories', icon: Tag, active: activeTab === 'categories', onClick: () => setActiveTab('categories') },
     { label: 'Analytics & Map', icon: BarChart3, active: activeTab === 'analytics', onClick: () => setActiveTab('analytics') },
-    { label: 'Storage', icon: HardDrive, active: activeTab === 'storage', onClick: () => setActiveTab('storage') },
+    { label: 'Regional SLA', icon: Settings, active: activeTab === 'regional-settings', onClick: () => setActiveTab('regional-settings') },
+    ...(isSuperAdmin
+      ? [
+          { label: 'Super Admin', to: '/super-admin', icon: Globe2 },
+          { label: 'Storage', icon: HardDrive, active: activeTab === 'storage', onClick: () => setActiveTab('storage') },
+          { label: 'Settings', icon: Settings, active: activeTab === 'settings', onClick: () => setActiveTab('settings') },
+        ]
+      : []),
     { label: 'Audit Logs', icon: FileText, active: activeTab === 'audit', onClick: () => setActiveTab('audit') },
-    { label: 'Settings', icon: Settings, active: activeTab === 'settings', onClick: () => setActiveTab('settings') },
   ];
 
   const kpis = dashboard?.kpis || {
@@ -391,6 +413,7 @@ export function AdminDashboardPage() {
                     >
                       Priority
                     </button>
+                    <AiApproveButton complaint={c} onApproved={loadAll} />
                     <button
                       type="button"
                       onClick={() => handleReverify(c)}
@@ -411,10 +434,28 @@ export function AdminDashboardPage() {
   return (
     <DashboardLayout
       title="Admin Control Center"
-      subtitle="Kuppam municipal grievance management, AI verification, and analytics"
+      subtitle={
+        activeRegion?.name
+          ? `${activeRegion.name} grievance management, AI verification, and analytics`
+          : 'Municipal grievance management, AI verification, and analytics'
+      }
       navItems={navItems}
       headerAction={
         <div className="flex items-center gap-2">
+          {authorizedRegions.length > 0 && (
+            <select
+              value={activeRegionId}
+              onChange={(e) => setActiveRegion(e.target.value)}
+              aria-label="Select Authorized Region"
+              className="rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-navy max-w-[180px]"
+            >
+              {authorizedRegions.map((r) => (
+                <option key={r.municipality_id || r.id} value={r.municipality_id || r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             onClick={handleDownloadSummaryReport}
@@ -759,6 +800,22 @@ export function AdminDashboardPage() {
             )}
 
             {activeTab === 'escalations' && <EscalationsSection />}
+
+            {activeTab === 'queue' && (
+              <IntelligentQueueSection activeRegionId={activeRegionId} onChanged={loadAll} />
+            )}
+
+            {activeTab === 'feedback' && (
+              <AdminFeedbackSection activeRegionId={activeRegionId} />
+            )}
+
+            {activeTab === 'region-changes' && (
+              <RegionChangeRequestsSection activeRegionId={activeRegionId} />
+            )}
+
+            {activeTab === 'regional-settings' && (
+              <RegionalSettingsSection activeRegionId={activeRegionId} />
+            )}
 
             {activeTab === 'performance' && <OfficerPerformanceSection />}
 

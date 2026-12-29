@@ -8,15 +8,14 @@ from flask import Blueprint, current_app, jsonify, request, send_from_directory
 from flask_jwt_extended import jwt_required
 
 from app.extensions import db
-from app.models import Category, Complaint, ComplaintImage, Department, User
-from app.schemas.complaint_schema import (
-    ComplaintAssignSchema,
-    ComplaintCreateSchema,
-    ComplaintPriorityOverrideSchema,
-    ComplaintReopenSchema,
-    ComplaintStatusUpdateSchema,
-    ComplaintWithdrawSchema,
-    FeedbackCreateSchema,
+from app.models import (
+    Category,
+    Complaint,
+    ComplaintImage,
+    ComplaintStatusHistory,
+    Department,
+    Municipality,
+    User,
 )
 from app.services.ai_assistant import (
     assist_complaint_draft,
@@ -25,6 +24,7 @@ from app.services.ai_assistant import (
 from app.services.ai_recommender import recommend_officers_for_complaint
 from app.services.ai_service import verify_complaint
 from app.services.analytics_service import build_geojson_collection
+from app.services.audit_service import record_audit_log
 from app.services.complaint_service import (
     apply_complaint_filters,
     assign_department_to_complaint,
@@ -37,6 +37,21 @@ from app.services.complaint_service import (
     support_existing_complaint,
     update_complaint_status,
     withdraw_complaint,
+)
+from app.services.notification_service import notify_admins
+from app.services.region_service import (
+    can_user_access_complaint,
+    resolve_admin_active_municipality_id,
+    validate_citizen_complaint_location,
+)
+from app.schemas.complaint_schema import (
+    ComplaintAssignSchema,
+    ComplaintCreateSchema,
+    ComplaintPriorityOverrideSchema,
+    ComplaintReopenSchema,
+    ComplaintStatusUpdateSchema,
+    ComplaintWithdrawSchema,
+    FeedbackCreateSchema,
 )
 from app.utils.decorators import get_current_user, role_required
 from app.utils.file_upload import save_validated_image
@@ -55,12 +70,9 @@ feedback_schema = FeedbackCreateSchema()
 
 
 def _officer_can_manage(user, complaint: Complaint) -> bool:
-    """Restrict department-assigned officers strictly to complaints in their department."""
-    if user.role != "officer":
-        return True
-    if user.department_id is None:
-        return True
-    return complaint.department_id == user.department_id
+    """Restrict officers/admins strictly to authorized region and department."""
+    ok, _msg = can_user_access_complaint(user, complaint)
+    return ok
 
 
 def _collect_image_files(field_names: tuple[str, ...]) -> list:
@@ -180,9 +192,26 @@ def reverse_geocode():
 def complaints_geojson_map():
     """Restricted GeoJSON FeatureCollection for Administrators & authorized Officers only."""
     user = get_current_user()
-    query = apply_complaint_filters(Complaint.query, user=user, filters=request.args)
+    req_muni = request.args.get("municipality_id") or request.headers.get("X-Active-Region-Id")
+    muni_obj = None
+    if user.role == "admin":
+        muni_id, err = resolve_admin_active_municipality_id(user, req_muni)
+        if err:
+            return jsonify({"error": err}), 403
+        muni_obj = db.session.get(Municipality, muni_id) if muni_id else None
+    elif user.role == "officer" and user.municipality_id:
+        muni_obj = db.session.get(Municipality, user.municipality_id)
+    elif user.role == "super_admin" and req_muni:
+        try:
+            muni_obj = db.session.get(Municipality, int(req_muni))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid municipality_id."}), 400
+
+    query = apply_complaint_filters(
+        Complaint.query, user=user, filters=request.args, requested_municipality_id=req_muni
+    )
     complaints = query.order_by(Complaint.created_at.desc()).limit(500).all()
-    return jsonify(build_geojson_collection(complaints))
+    return jsonify(build_geojson_collection(complaints, municipality=muni_obj))
 
 
 @complaints_bp.post("/complaints")
@@ -204,7 +233,57 @@ def create_complaint():
     if len(image_files) > max_images:
         return jsonify({"error": f"You can upload at most {max_images} photographs per complaint."}), 400
 
+    # Extract optional region validation fields before marshmallow strict load
+    req_muni_id = raw_data.pop("municipality_id", None)
+    postal_code = raw_data.pop("postal_code", None)
+    locality = raw_data.pop("locality", None)
+    is_manual_fallback = str(raw_data.pop("is_manual_fallback", "false")).lower() in ("1", "true", "yes")
+    if req_muni_id not in (None, ""):
+        try:
+            req_muni_id = int(req_muni_id)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid municipality_id supplied."}), 400
+    else:
+        req_muni_id = None
+
     payload = create_schema.load(raw_data)
+
+    # STRICT BACKEND REGION & JURISDICTION CHECK (cannot be bypassed by GPS/manual entry/tampering)
+    loc_check = validate_citizen_complaint_location(
+        citizen=user,
+        latitude=payload["latitude"],
+        longitude=payload["longitude"],
+        requested_municipality_id=req_muni_id,
+        ward_name=payload.get("ward"),
+        postal_code=postal_code,
+        address_label=payload.get("address_label"),
+        is_manual_fallback=is_manual_fallback,
+    )
+    if not loc_check["allowed"]:
+        record_audit_log(
+            action="complaint_blocked_outside_region",
+            entity_type="complaint",
+            entity_id=user.id,
+            actor_user_id=user.id,
+            details={
+                "method": loc_check["method"],
+                "distance_km": loc_check["distance_km"],
+                "lat": payload["latitude"],
+                "lng": payload["longitude"],
+            },
+        )
+        db.session.commit()
+        return (
+            jsonify(
+                {
+                    "error": loc_check["message"],
+                    "code": "OUTSIDE_REGISTERED_REGION",
+                    "validation_method": loc_check["method"],
+                    "distance_km": loc_check["distance_km"],
+                }
+            ),
+            403,
+        )
 
     uploaded_metas = []
     seen_hashes = set()
@@ -213,12 +292,12 @@ def create_complaint():
             meta = save_validated_image(file_storage)
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
-        # Avoid duplicate identical image uploads within the same complaint
         if meta["sha256_hash"] in seen_hashes:
             continue
         seen_hashes.add(meta["sha256_hash"])
         uploaded_metas.append(meta)
 
+    matched_ward = loc_check.get("ward")
     complaint = create_complaint_record(
         citizen=user,
         title=payload["title"],
@@ -230,6 +309,12 @@ def create_complaint():
         ward=payload.get("ward"),
         priority=payload.get("priority"),
         uploaded_images_meta=uploaded_metas,
+        municipality=loc_check.get("municipality"),
+        ward_id=matched_ward.id if matched_ward else None,
+        locality=locality,
+        postal_code=postal_code,
+        location_validated=True,
+        location_validation_method=loc_check["method"],
     )
 
     return (
@@ -250,10 +335,18 @@ def list_complaints():
     if not user or not user.is_active:
         return jsonify({"error": "Authentication required."}), 401
 
+    req_muni = request.args.get("municipality_id") or request.headers.get("X-Active-Region-Id")
+    if user.role == "admin":
+        _muni_id, err = resolve_admin_active_municipality_id(user, req_muni)
+        if err:
+            return jsonify({"error": err}), 403
+
     page = max(1, request.args.get("page", 1, type=int))
     per_page = min(100, max(1, request.args.get("per_page", 20, type=int)))
 
-    query = apply_complaint_filters(Complaint.query, user=user, filters=request.args)
+    query = apply_complaint_filters(
+        Complaint.query, user=user, filters=request.args, requested_municipality_id=req_muni
+    )
     pagination = query.order_by(Complaint.created_at.desc()).paginate(
         page=page, per_page=per_page, error_out=False
     )
@@ -367,11 +460,14 @@ def reopen_complaint_route(identifier: str):
 @complaints_bp.patch("/admin/complaints/<identifier>/priority")
 @role_required("admin")
 def admin_override_priority(identifier: str):
-    """Allow administrator to override AI/rule-based priority with mandatory reason."""
+    """Allow authorized administrator to override AI priority with mandatory reason."""
     user = get_current_user()
     complaint = get_complaint_by_identifier(identifier)
     if not complaint:
         return jsonify({"error": "Complaint not found."}), 404
+    ok, msg = can_user_access_complaint(user, complaint)
+    if not ok:
+        return jsonify({"error": msg}), 403
 
     payload = priority_override_schema.load(request.get_json(silent=True) or {})
     updated = override_complaint_priority(
@@ -379,6 +475,7 @@ def admin_override_priority(identifier: str):
         actor=user,
         new_priority=payload["priority"],
         reason=payload["reason"],
+        source="admin_override",
     )
     return jsonify(
         {
@@ -386,6 +483,137 @@ def admin_override_priority(identifier: str):
             "complaint": updated.to_dict(include_details=True),
         }
     )
+
+
+@complaints_bp.post("/admin/complaints/<identifier>/priority/approve")
+@role_required("admin")
+def admin_approve_ai_priority(identifier: str):
+    """Allow authorized administrator to formally approve the AI-recommended priority."""
+    user = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    ok, msg = can_user_access_complaint(user, complaint)
+    if not ok:
+        return jsonify({"error": msg}), 403
+
+    ai_rec = complaint.ai_recommended_priority or (
+        complaint.latest_verification.suggested_priority if complaint.latest_verification else None
+    )
+    if not ai_rec:
+        return jsonify({"error": "No AI priority recommendation available for this complaint."}), 400
+
+    updated = override_complaint_priority(
+        complaint,
+        actor=user,
+        new_priority=ai_rec,
+        reason="Administrator approved AI-recommended priority.",
+        source="admin_approved",
+    )
+    return jsonify(
+        {
+            "message": f"AI-recommended priority ({ai_rec}) approved.",
+            "complaint": updated.to_dict(include_details=True),
+        }
+    )
+
+
+@complaints_bp.get("/complaints/<identifier>/priority-history")
+@jwt_required()
+def get_priority_history_route(identifier: str):
+    user = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    ok, msg = can_user_access_complaint(user, complaint)
+    if not ok:
+        return jsonify({"error": msg}), 403
+    return jsonify(
+        {
+            "tracking_code": complaint.tracking_code,
+            "priority": complaint.priority,
+            "citizen_priority": complaint.citizen_priority,
+            "ai_recommended_priority": complaint.ai_recommended_priority,
+            "final_priority_approved": bool(complaint.final_priority_approved),
+            "history": [ph.to_dict() for ph in complaint.priority_history],
+        }
+    )
+
+
+@complaints_bp.post("/complaints/<identifier>/accept")
+@role_required("officer", "admin")
+def officer_accept_complaint(identifier: str):
+    """Allow an assigned officer to acknowledge/accept a complaint and record first response time."""
+    from datetime import datetime, timezone
+
+    user = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    ok, msg = can_user_access_complaint(user, complaint)
+    if not ok:
+        return jsonify({"error": msg}), 403
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if not complaint.first_response_at:
+        complaint.first_response_at = now
+    if complaint.status == "assigned":
+        complaint.status = "in_progress"
+    complaint.reassignment_requested = False
+    db.session.add(
+        ComplaintStatusHistory(
+            complaint_id=complaint.id,
+            changed_by_user_id=user.id,
+            status=complaint.status,
+            note=f"Complaint accepted by {user.full_name} for field action.",
+        )
+    )
+    record_audit_log(
+        action="officer_accepted_complaint",
+        entity_type="complaint",
+        entity_id=complaint.tracking_code,
+        actor_user_id=user.id,
+    )
+    db.session.commit()
+    return jsonify({"message": "Complaint accepted.", "complaint": complaint.to_dict(include_details=True)})
+
+
+@complaints_bp.post("/complaints/<identifier>/request-reassignment")
+@role_required("officer")
+def officer_request_reassignment(identifier: str):
+    """Allow an officer to request reassignment from their regional administrator."""
+    user = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    ok, msg = can_user_access_complaint(user, complaint)
+    if not ok:
+        return jsonify({"error": msg}), 403
+
+    body = request.get_json(silent=True) or {}
+    reason = (body.get("reason") or "").strip()
+    if len(reason) < 5:
+        return jsonify({"error": "Please provide a brief reason for reassignment (min 5 characters)."}), 400
+
+    complaint.reassignment_requested = True
+    complaint.reassignment_request_reason = reason[:500]
+    db.session.add(
+        ComplaintStatusHistory(
+            complaint_id=complaint.id,
+            changed_by_user_id=user.id,
+            status=complaint.status,
+            note=f"Officer {user.full_name} requested reassignment: {reason[:220]}",
+        )
+    )
+    notify_admins(
+        complaint_id=complaint.id,
+        municipality_id=complaint.municipality_id,
+        event_type="reassignment_request",
+        title=f"Reassignment Requested: {complaint.tracking_code}",
+        message=f"{user.full_name} requested reassignment: {reason[:200]}",
+    )
+    db.session.commit()
+    return jsonify({"message": "Reassignment request sent to regional administrator.", "complaint": complaint.to_dict(include_details=True)})
 
 
 @complaints_bp.post("/complaints/<identifier>/feedback")
@@ -479,11 +707,16 @@ def assign_complaint(identifier: str):
     complaint = get_complaint_by_identifier(identifier)
     if not complaint:
         return jsonify({"error": "Complaint not found."}), 404
+    ok, msg = can_user_access_complaint(user, complaint)
+    if not ok:
+        return jsonify({"error": msg}), 403
 
     payload = assign_schema.load(request.get_json(silent=True) or {})
     department = db.session.get(Department, payload["department_id"])
     if not department or not department.is_active:
         return jsonify({"error": "Department not found or inactive."}), 404
+    if complaint.municipality_id and department.municipality_id and department.municipality_id != complaint.municipality_id:
+        return jsonify({"error": "Cannot assign a complaint to a department in a different municipality."}), 400
 
     assigned_officer = None
     officer_id = payload.get("assigned_officer_id")
@@ -493,6 +726,12 @@ def assign_complaint(identifier: str):
             return jsonify({"error": "Selected staff member not found."}), 404
         if not assigned_officer.is_active:
             return jsonify({"error": "Selected staff member account is inactive."}), 400
+        if (
+            complaint.municipality_id
+            and assigned_officer.municipality_id
+            and assigned_officer.municipality_id != complaint.municipality_id
+        ):
+            return jsonify({"error": "Selected officer belongs to a different municipality."}), 400
         if (
             assigned_officer.department_id is not None
             and assigned_officer.department_id != department.id

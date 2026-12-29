@@ -15,12 +15,19 @@ from app.models import (
     ComplaintSupport,
     Department,
     Feedback,
+    Municipality,
     PlatformSetting,
+    PriorityHistory,
     User,
 )
 from app.services.ai_service import verify_complaint
 from app.services.audit_service import record_audit_log
 from app.services.notification_service import create_notification, notify_admins
+from app.services.queue_service import (
+    compute_queue_score,
+    generate_atomic_tracking_code,
+)
+from app.services.region_service import scope_complaint_query_for_user
 from app.services.sla_service import compute_sla_deadline
 
 
@@ -49,20 +56,8 @@ def get_setting_int(key: str, default: int) -> int:
 
 
 def generate_tracking_code() -> str:
-    """Generate a unique human-readable tracking code like CF-2026-001."""
-    year = _utcnow().year
-    prefix = f"CF-{year}-"
-    existing_codes = (
-        db.session.query(Complaint.tracking_code)
-        .filter(Complaint.tracking_code.like(f"{prefix}%"))
-        .all()
-    )
-    max_seq = 0
-    for (code,) in existing_codes:
-        suffix = code.removeprefix(prefix)
-        if suffix.isdigit():
-            max_seq = max(max_seq, int(suffix))
-    return f"{prefix}{max_seq + 1:03d}"
+    """Generate a guaranteed-unique tracking code like CFA-2026-000001."""
+    return generate_atomic_tracking_code()
 
 
 def create_complaint_record(
@@ -78,28 +73,55 @@ def create_complaint_record(
     priority: str | None = None,
     image_filename: str | None = None,
     uploaded_images_meta: list[dict] | None = None,
+    municipality: Municipality | None = None,
+    ward_id: int | None = None,
+    locality: str | None = None,
+    postal_code: str | None = None,
+    location_validated: bool = True,
+    location_validation_method: str = "gps_radius",
 ) -> Complaint:
-    """Create a complaint, attach one or more ComplaintImage rows, log history, run AI."""
+    """Create a complaint transactionally, attach ComplaintImage rows, log history, run AI."""
     canonical_cat = normalize_category(category)
     metas = list(uploaded_images_meta or [])
     primary_filename = image_filename or (metas[0]["stored_filename"] if metas else None)
     clean_address = (address_label or "").strip() or None
+    muni = municipality or (db.session.get(Municipality, citizen.municipality_id) if citizen.municipality_id else None)
 
     now = _utcnow()
+    initial_priority = priority or "normal"
+    # Use municipality-configured SLA duration if available, else category default
+    if muni:
+        from datetime import timedelta
+        sla_deadline = now + timedelta(hours=muni.get_sla_hours(initial_priority))
+    else:
+        sla_deadline = compute_sla_deadline(canonical_cat, now)
+
     complaint = Complaint(
         tracking_code=generate_tracking_code(),
         citizen_id=citizen.id,
+        municipality_id=muni.id if muni else citizen.municipality_id,
+        ward_id=ward_id or citizen.ward_id,
+        country=muni.country if muni else citizen.country,
+        state=muni.state if muni else citizen.state,
+        district=muni.district if muni else citizen.district,
+        city=muni.city if muni else citizen.city,
+        locality=(locality or "").strip() or citizen.locality,
+        postal_code=(postal_code or "").strip() or citizen.postal_code,
         category=canonical_cat,
         title=title.strip(),
         description=description.strip(),
         latitude=latitude,
         longitude=longitude,
         address_label=clean_address,
-        ward=_extract_ward(ward, clean_address),
-        priority=priority or "medium",
+        ward=_extract_ward(ward, clean_address) or citizen.ward_name,
+        priority=initial_priority,
+        citizen_priority=priority or "normal",
+        location_validated=bool(location_validated),
+        location_validation_method=location_validation_method,
         image_path=primary_filename,
         status="submitted",
-        sla_deadline_at=compute_sla_deadline(canonical_cat, now),
+        sla_deadline_at=sla_deadline,
+        expected_resolution_at=sla_deadline,
         created_at=now,
     )
     db.session.add(complaint)
@@ -128,6 +150,16 @@ def create_complaint_record(
             note="Complaint submitted by citizen.",
         )
     )
+    db.session.add(
+        PriorityHistory(
+            complaint_id=complaint.id,
+            previous_priority=None,
+            updated_priority=initial_priority,
+            source="citizen",
+            changed_by_user_id=citizen.id,
+            reason="Initial priority recorded at complaint submission.",
+        )
+    )
     create_notification(
         user_id=citizen.id,
         complaint_id=complaint.id,
@@ -139,7 +171,7 @@ def create_complaint_record(
         complaint_id=complaint.id,
         event_type="new_complaint",
         title=f"New Complaint: {complaint.tracking_code}",
-        message=f"{canonical_cat} reported at {clean_address or 'Kuppam'}.",
+        message=f"{canonical_cat} reported in {muni.name if muni else 'your jurisdiction'} ({clean_address or 'location pinned'}).",
     )
     db.session.commit()
 
@@ -150,26 +182,21 @@ def create_complaint_record(
         note_prefix="AI verification completed",
     )
 
-    if not priority:
-        from app.services.ai_assistant import compute_smart_priority
-
-        smart = compute_smart_priority(
-            category=canonical_cat,
-            text=f"{title} {description}",
-            nearby_similar_count=1 if verification.is_duplicate else 0,
-        )
-        complaint.priority = smart["priority"]
+    if verification.suggested_priority:
+        complaint.ai_recommended_priority = verification.suggested_priority
+        if not priority:
+            complaint.priority = verification.suggested_priority
+        complaint.queue_score = compute_queue_score(complaint)
         db.session.commit()
 
     return complaint
 
 
-def apply_complaint_filters(query, *, user: User, filters: dict):
-    """Apply role-based scoping and query-string filters to a Complaint query."""
-    if user.role == "citizen":
-        query = query.filter(Complaint.citizen_id == user.id)
-    elif user.role == "officer" and user.department_id:
-        query = query.filter(Complaint.department_id == user.department_id)
+def apply_complaint_filters(query, *, user: User, filters: dict, requested_municipality_id=None):
+    """Apply strict role-based & regional scoping plus query-string filters."""
+    query, _err = scope_complaint_query_for_user(
+        query, user=user, requested_municipality_id=requested_municipality_id
+    )
 
     if status := filters.get("status"):
         query = query.filter(Complaint.status == status)
@@ -452,13 +479,19 @@ def submit_complaint_feedback(
         fb.rating = rating
         fb.is_resolved_confirmed = is_resolved_confirmed
         fb.comment = clean_comment
+        fb.municipality_id = complaint.municipality_id
+        fb.department_id = complaint.department_id
     else:
         fb = Feedback(
             complaint_id=complaint.id,
+            municipality_id=complaint.municipality_id,
+            department_id=complaint.department_id,
             citizen_id=citizen.id,
+            category="complaint_resolution",
             rating=rating,
             is_resolved_confirmed=is_resolved_confirmed,
             comment=clean_comment,
+            status="open",
         )
         db.session.add(fb)
 
@@ -517,15 +550,32 @@ def support_existing_complaint(complaint: Complaint, *, user: User) -> tuple[Com
 
 
 def override_complaint_priority(
-    complaint: Complaint, *, actor: User, new_priority: str, reason: str
+    complaint: Complaint, *, actor: User, new_priority: str, reason: str, source: str = "admin_override"
 ) -> Complaint:
-    """Allow administrator to override AI/rule-based priority with a recorded audit reason."""
+    """Allow administrator to approve or override AI priority with full audit history."""
     old_priority = complaint.priority
     clean_reason = reason.strip()
+    now = _utcnow()
     complaint.priority = new_priority
     complaint.priority_override_reason = clean_reason
     complaint.priority_overridden_by_id = actor.id
+    complaint.final_priority_approved = True
+    complaint.priority_approved_by_id = actor.id
+    complaint.priority_approved_at = now
+    complaint.queue_score = compute_queue_score(complaint, now=now)
 
+    db.session.add(
+        PriorityHistory(
+            complaint_id=complaint.id,
+            previous_priority=old_priority,
+            updated_priority=new_priority,
+            ai_recommended_priority=complaint.ai_recommended_priority,
+            source=source,
+            changed_by_user_id=actor.id,
+            reason=clean_reason[:600],
+            created_at=now,
+        )
+    )
     db.session.add(
         ComplaintStatusHistory(
             complaint_id=complaint.id,

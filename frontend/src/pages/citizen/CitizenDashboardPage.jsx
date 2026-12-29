@@ -9,6 +9,7 @@ import {
   FileText,
   LayoutDashboard,
   ListChecks,
+  MessageSquare,
   Search,
   Sparkles,
   User as UserIcon,
@@ -33,6 +34,7 @@ export const CITIZEN_NAV_ITEMS = [
   { label: 'Report Complaint', to: '/report', icon: FilePlus2 },
   { label: 'My Complaints', to: '/my-complaints', icon: ListChecks },
   { label: 'Track Complaint', to: '/track', icon: Search },
+  { label: 'Feedback', to: '/feedback', icon: MessageSquare },
   { label: 'Profile', to: '/profile', icon: UserIcon },
 ];
 

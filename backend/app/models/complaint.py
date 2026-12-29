@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from app.extensions import db
 
-COMPLAINT_PRIORITIES = ("low", "medium", "high", "urgent", "critical")
+COMPLAINT_PRIORITIES = ("low", "normal", "medium", "high", "urgent", "critical")
 COMPLAINT_STATUSES = (
     "submitted",
     "ai_verified",
@@ -38,6 +38,24 @@ class Complaint(db.Model):
         nullable=True,
         index=True,
     )
+    municipality_id = db.Column(
+        db.Integer,
+        db.ForeignKey("municipalities.id", name="fk_complaints_municipality_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    ward_id = db.Column(
+        db.Integer,
+        db.ForeignKey("region_wards.id", name="fk_complaints_ward_id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    country = db.Column(db.String(100), nullable=True)
+    state = db.Column(db.String(120), nullable=True)
+    district = db.Column(db.String(120), nullable=True)
+    city = db.Column(db.String(120), nullable=True)
+    locality = db.Column(db.String(140), nullable=True)
+    postal_code = db.Column(db.String(30), nullable=True)
     assigned_officer_id = db.Column(
         db.Integer,
         db.ForeignKey("users.id", ondelete="SET NULL"),
@@ -82,6 +100,22 @@ class Complaint(db.Model):
         db.ForeignKey("users.id", name="fk_complaints_priority_overridden_by", ondelete="SET NULL"),
         nullable=True,
     )
+    citizen_priority = db.Column(db.String(24), nullable=True)
+    ai_recommended_priority = db.Column(db.String(24), nullable=True)
+    final_priority_approved = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
+    priority_approved_by_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", name="fk_complaints_priority_approved_by", ondelete="SET NULL"),
+        nullable=True,
+    )
+    priority_approved_at = db.Column(db.DateTime, nullable=True)
+    location_validated = db.Column(db.Boolean, nullable=False, default=True, server_default="1")
+    location_validation_method = db.Column(db.String(40), nullable=True)
+    first_response_at = db.Column(db.DateTime, nullable=True)
+    expected_resolution_at = db.Column(db.DateTime, nullable=True)
+    queue_score = db.Column(db.Float, nullable=False, default=0.0, server_default="0")
+    reassignment_requested = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
+    reassignment_request_reason = db.Column(db.String(500), nullable=True)
     reopened_count = db.Column(db.Integer, nullable=False, default=0)
     created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
     updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
@@ -90,7 +124,16 @@ class Complaint(db.Model):
     citizen = db.relationship("User", back_populates="complaints", foreign_keys=[citizen_id])
     assigned_officer = db.relationship("User", foreign_keys=[assigned_officer_id])
     priority_overridden_by = db.relationship("User", foreign_keys=[priority_overridden_by_id])
+    priority_approved_by = db.relationship("User", foreign_keys=[priority_approved_by_id])
     department = db.relationship("Department", back_populates="complaints")
+    municipality = db.relationship("Municipality")
+    region_ward = db.relationship("RegionWard")
+    priority_history = db.relationship(
+        "PriorityHistory",
+        back_populates="complaint",
+        order_by="desc(PriorityHistory.created_at)",
+        cascade="all, delete-orphan",
+    )
     verifications = db.relationship(
         "AIVerification",
         back_populates="complaint",
@@ -185,6 +228,16 @@ class Complaint(db.Model):
             "citizen_name": self.citizen.full_name if self.citizen else None,
             "department_id": self.department_id,
             "department_name": self.department.name if self.department else None,
+            "municipality_id": self.municipality_id,
+            "municipality_name": self.municipality.name if self.municipality else None,
+            "municipality_code": self.municipality.code if self.municipality else None,
+            "ward_id": self.ward_id,
+            "country": self.country or (self.municipality.country if self.municipality else None),
+            "state": self.state or (self.municipality.state if self.municipality else None),
+            "district": self.district or (self.municipality.district if self.municipality else None),
+            "city": self.city or (self.municipality.city if self.municipality else None),
+            "locality": self.locality,
+            "postal_code": self.postal_code,
             "assigned_officer_id": self.assigned_officer_id,
             "assigned_officer_name": (
                 self.assigned_officer.full_name if self.assigned_officer else None
@@ -201,6 +254,22 @@ class Complaint(db.Model):
             "address_label": self.address_label,
             "ward": self.ward,
             "priority": self.priority,
+            "citizen_priority": self.citizen_priority,
+            "ai_recommended_priority": self.ai_recommended_priority or (latest.suggested_priority if latest else None),
+            "final_priority_approved": bool(self.final_priority_approved),
+            "priority_approved_by_name": self.priority_approved_by.full_name if self.priority_approved_by else None,
+            "priority_approved_at": self.priority_approved_at.isoformat() if self.priority_approved_at else None,
+            "location_validated": bool(self.location_validated),
+            "location_validation_method": self.location_validation_method,
+            "first_response_at": self.first_response_at.isoformat() if self.first_response_at else None,
+            "expected_resolution_at": (
+                self.expected_resolution_at.isoformat()
+                if self.expected_resolution_at
+                else (self.sla_deadline_at.isoformat() if self.sla_deadline_at else None)
+            ),
+            "queue_score": round(float(self.queue_score or 0.0), 2),
+            "reassignment_requested": bool(self.reassignment_requested),
+            "reassignment_request_reason": self.reassignment_request_reason,
             "status": self.status,
             "inspection_notes": self.inspection_notes,
             "resolution_notes": self.resolution_notes,
@@ -233,6 +302,7 @@ class Complaint(db.Model):
             data["status_history"] = [h.to_dict() for h in self.status_history]
             data["assignments"] = [a.to_dict() for a in self.assignments]
             data["escalations"] = [e.to_dict() for e in self.escalations]
+            data["priority_history"] = [ph.to_dict() for ph in self.priority_history]
         return data
 
     def to_geojson_feature(self, include_staff_details: bool = True) -> dict:
@@ -249,6 +319,8 @@ class Complaint(db.Model):
             "priority": self.priority,
             "address_label": self.address_label,
             "ward": self.ward,
+            "municipality_id": self.municipality_id,
+            "municipality_name": self.municipality.name if self.municipality else None,
             "department_id": self.department_id,
             "department_name": self.department.name if self.department else None,
             "image_url": primary_img_url,

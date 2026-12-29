@@ -1,4 +1,4 @@
-"""Administrator platform routes: citizens, categories, storage, settings, hotspots, duplicates."""
+"""Administrator platform routes: citizens, categories, storage, settings, hotspots, duplicates, queue, SLA, reports."""
 
 import re
 
@@ -13,12 +13,19 @@ from app.models import (
     Complaint,
     ComplaintEscalation,
     Department,
+    Municipality,
     PlatformSetting,
     User,
 )
 from app.schemas.complaint_schema import CategorySchema, CitizenStatusSchema
 from app.services.ai_recommender import get_location_hotspot_analytics
 from app.services.audit_service import record_audit_log
+from app.services.queue_service import auto_route_and_assign_complaint, get_prioritized_queue
+from app.services.region_service import (
+    get_authorized_municipality_ids,
+    get_authorized_ward_ids_for_municipality,
+    resolve_admin_active_municipality_id,
+)
 from app.services.sla_service import check_and_escalate_overdue_complaints
 from app.services.storage_service import cleanup_orphaned_files, get_storage_statistics
 from app.utils.decorators import get_current_user, role_required
@@ -45,7 +52,21 @@ def _slugify(name: str) -> str:
 @admin_platform_bp.get("/citizens")
 @role_required("admin")
 def list_citizens():
+    actor = get_current_user()
+    req_muni = request.args.get("municipality_id") or request.headers.get("X-Active-Region-Id")
     query = User.query.filter_by(role="citizen")
+
+    if actor.role == "admin":
+        muni_id, err = resolve_admin_active_municipality_id(actor, req_muni)
+        if err:
+            return jsonify({"error": err}), 403
+        query = query.filter(User.municipality_id == muni_id)
+    elif req_muni:
+        try:
+            query = query.filter(User.municipality_id == int(req_muni))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid municipality_id."}), 400
+
     if search := (request.args.get("search") or "").strip():
         p = f"%{search}%"
         query = query.filter(
@@ -69,21 +90,80 @@ def list_citizens():
 @admin_platform_bp.patch("/citizens/<int:citizen_id>/status")
 @role_required("admin")
 def update_citizen_status(citizen_id: int):
+    actor = get_current_user()
     citizen = db.session.get(User, citizen_id)
     if not citizen or citizen.role != "citizen":
         return jsonify({"error": "Citizen account not found."}), 404
+    if actor.role == "admin":
+        allowed = get_authorized_municipality_ids(actor) or []
+        if citizen.municipality_id not in allowed:
+            return jsonify({"error": "Access denied: citizen belongs to another region."}), 403
     payload = citizen_status_schema.load(request.get_json(silent=True) or {})
     citizen.is_active = bool(payload["is_active"])
     record_audit_log(
         action="citizen_status_update",
         entity_type="user",
         entity_id=citizen.id,
-        actor_user_id=get_current_user().id,
+        actor_user_id=actor.id,
         details={"is_active": citizen.is_active},
     )
     db.session.commit()
     label = "activated" if citizen.is_active else "deactivated"
     return jsonify({"message": f"Citizen account {label}.", "citizen": citizen.to_dict()})
+
+
+@admin_platform_bp.get("/queue")
+@role_required("admin", "officer")
+def get_complaint_queue():
+    """Return backend-ordered intelligent complaint queue scoped strictly to authorized region."""
+    user = get_current_user()
+    req_muni = request.args.get("municipality_id") or request.headers.get("X-Active-Region-Id")
+    unassigned_only = request.args.get("unassigned_only", "0") in ("1", "true", "yes")
+    limit = min(200, max(1, request.args.get("limit", 100, type=int)))
+
+    if user.role == "officer":
+        muni_id = user.municipality_id
+        ward_ids = [user.ward_id] if user.ward_id else None
+    else:
+        muni_id, err = resolve_admin_active_municipality_id(user, req_muni)
+        if err:
+            return jsonify({"error": err}), 403
+        ward_ids = get_authorized_ward_ids_for_municipality(user, muni_id) if muni_id else None
+
+    queue = get_prioritized_queue(
+        municipality_id=muni_id,
+        ward_ids=ward_ids,
+        include_assigned=not unassigned_only,
+        limit=limit,
+    )
+    if user.role == "officer" and user.department_id:
+        queue = [
+            item
+            for item in queue
+            if item["department_id"] == user.department_id or item["assigned_officer_id"] == user.id
+        ]
+    return jsonify({"queue": queue, "total": len(queue)})
+
+
+@admin_platform_bp.post("/queue/auto-assign/<identifier>")
+@role_required("admin")
+def trigger_auto_assign(identifier: str):
+    """Automatically route a complaint to the right municipal department and available officer."""
+    from app.services.complaint_service import get_complaint_by_identifier
+    from app.services.region_service import can_user_access_complaint
+
+    actor = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    ok, msg = can_user_access_complaint(actor, complaint)
+    if not ok:
+        return jsonify({"error": msg}), 403
+
+    result = auto_route_and_assign_complaint(complaint, actor_user_id=actor.id)
+    if not result["assigned"]:
+        return jsonify({"error": result["reason"], "result": result}), 409
+    return jsonify({"message": result["note"], "result": result, "complaint": complaint.to_dict(include_details=True)})
 
 
 @admin_platform_bp.get("/categories")
@@ -162,7 +242,7 @@ def storage_stats():
 
 
 @admin_platform_bp.post("/storage/cleanup")
-@role_required("admin")
+@role_required("super_admin")
 def storage_cleanup():
     return jsonify(cleanup_orphaned_files())
 
@@ -175,7 +255,7 @@ def list_settings():
 
 
 @admin_platform_bp.put("/settings")
-@role_required("admin")
+@role_required("super_admin")
 def update_settings():
     user = get_current_user()
     body = request.get_json(silent=True) or {}
@@ -214,13 +294,30 @@ def update_settings():
 @admin_platform_bp.get("/analytics/hotspots")
 @role_required("admin", "officer")
 def location_hotspots():
+    user = get_current_user()
+    req_muni = request.args.get("municipality_id") or request.headers.get("X-Active-Region-Id")
     days = min(365, max(7, request.args.get("days", 90, type=int)))
-    return jsonify(get_location_hotspot_analytics(days=days))
+    muni_id = user.municipality_id if user.role == "officer" else None
+    if user.role == "admin":
+        muni_id, err = resolve_admin_active_municipality_id(user, req_muni)
+        if err:
+            return jsonify({"error": err}), 403
+    return jsonify(get_location_hotspot_analytics(days=days, municipality_id=muni_id))
 
 
 @admin_platform_bp.get("/duplicates")
 @role_required("admin")
 def duplicate_review_queue():
+    user = get_current_user()
+    req_muni = request.args.get("municipality_id") or request.headers.get("X-Active-Region-Id")
+    muni_id = None
+    if user.role == "admin":
+        muni_id, err = resolve_admin_active_municipality_id(user, req_muni)
+        if err:
+            return jsonify({"error": err}), 403
+    elif req_muni:
+        muni_id = int(req_muni)
+
     dups = (
         AIVerification.query.filter_by(is_duplicate=True)
         .order_by(AIVerification.verified_at.desc())
@@ -230,6 +327,8 @@ def duplicate_review_queue():
     seen_complaint_ids = set()
     for v in dups:
         if v.complaint_id in seen_complaint_ids or not v.complaint:
+            continue
+        if muni_id is not None and v.complaint.municipality_id != muni_id:
             continue
         seen_complaint_ids.add(v.complaint_id)
         items.append(
@@ -247,39 +346,60 @@ def duplicate_review_queue():
 @admin_platform_bp.post("/sla/check-escalations")
 @role_required("admin")
 def trigger_sla_escalations():
-    """Run overdue SLA scan, escalate unresolved complaints, and notify officers & admins."""
     user = get_current_user()
-    return jsonify(check_and_escalate_overdue_complaints(actor_user_id=user.id))
+    req_muni = (request.get_json(silent=True) or {}).get("municipality_id") or request.headers.get("X-Active-Region-Id")
+    muni_id = None
+    if user.role == "admin":
+        muni_id, err = resolve_admin_active_municipality_id(user, req_muni)
+        if err:
+            return jsonify({"error": err}), 403
+    return jsonify(check_and_escalate_overdue_complaints(actor_user_id=user.id, municipality_id=muni_id))
 
 
 @admin_platform_bp.get("/escalations")
 @role_required("admin", "officer")
 def list_escalations():
-    """List escalation history and currently overdue complaints."""
     user = get_current_user()
+    req_muni = request.args.get("municipality_id") or request.headers.get("X-Active-Region-Id")
+    muni_id = user.municipality_id if user.role == "officer" else None
+    if user.role == "admin":
+        muni_id, err = resolve_admin_active_municipality_id(user, req_muni)
+        if err:
+            return jsonify({"error": err}), 403
+
     esc_rows = (
         ComplaintEscalation.query.order_by(ComplaintEscalation.created_at.desc())
-        .limit(100)
+        .limit(150)
         .all()
     )
     overdue_query = Complaint.query.filter(
         Complaint.status.notin_(("resolved", "rejected", "withdrawn")),
         Complaint.sla_deadline_at.isnot(None),
     )
+    if muni_id is not None:
+        overdue_query = overdue_query.filter(Complaint.municipality_id == muni_id)
     if user.role == "officer" and user.department_id:
-        overdue_query = overdue_query.filter(Complaint.department_id == user.department_id)
+        overdue_query = overdue_query.filter(
+            (Complaint.department_id == user.department_id)
+            | (Complaint.assigned_officer_id == user.id)
+        )
     overdue = [c.to_dict() for c in overdue_query.all() if c.is_overdue]
+    filtered_esc = [
+        e.to_dict()
+        for e in esc_rows
+        if e.complaint
+        and (muni_id is None or e.complaint.municipality_id == muni_id)
+        and (
+            user.role in ("admin", "super_admin")
+            or not user.department_id
+            or e.complaint.department_id == user.department_id
+        )
+    ]
     return jsonify(
         {
             "overdue_complaints": overdue,
             "overdue_count": len(overdue),
-            "escalations": [
-                e.to_dict()
-                for e in esc_rows
-                if user.role == "admin"
-                or not user.department_id
-                or (e.complaint and e.complaint.department_id == user.department_id)
-            ],
+            "escalations": filtered_esc,
         }
     )
 
@@ -287,7 +407,6 @@ def list_escalations():
 @admin_platform_bp.get("/audit-logs")
 @role_required("admin")
 def list_audit_logs():
-    """Return latest immutable audit log entries for administrator oversight."""
     rows = AuditLog.query.order_by(AuditLog.created_at.desc()).limit(150).all()
     return jsonify({"logs": [r.to_dict() for r in rows], "total": len(rows)})
 
@@ -295,8 +414,18 @@ def list_audit_logs():
 @admin_platform_bp.get("/officers/performance")
 @role_required("admin")
 def officer_performance():
-    """Database-aggregated officer workload, SLA overdue, and resolution metrics."""
-    officers = User.query.filter_by(role="officer").order_by(User.full_name.asc()).all()
+    actor = get_current_user()
+    req_muni = request.args.get("municipality_id") or request.headers.get("X-Active-Region-Id")
+    oq = User.query.filter_by(role="officer")
+    if actor.role == "admin":
+        muni_id, err = resolve_admin_active_municipality_id(actor, req_muni)
+        if err:
+            return jsonify({"error": err}), 403
+        oq = oq.filter(User.municipality_id == muni_id)
+    elif req_muni:
+        oq = oq.filter(User.municipality_id == int(req_muni))
+
+    officers = oq.order_by(User.full_name.asc()).all()
     stats = []
     for o in officers:
         assigned = Complaint.query.filter_by(assigned_officer_id=o.id).all()
@@ -316,7 +445,9 @@ def officer_performance():
                 "full_name": o.full_name,
                 "designation": o.designation or "Officer",
                 "department_name": o.department.name if o.department else "All Departments",
+                "ward_name": o.ward_name or "All Wards",
                 "is_active": bool(o.is_active),
+                "is_available": bool(o.is_available),
                 "total_assigned": len(assigned),
                 "active": len(active),
                 "resolved": len(resolved),
@@ -330,15 +461,27 @@ def officer_performance():
 @admin_platform_bp.get("/reports/summary")
 @role_required("admin")
 def export_summary_report():
-    """Return structured municipal SLA, department, and escalation summary report."""
     from app.services.analytics_service import get_admin_dashboard
 
-    dash = get_admin_dashboard()
-    overdue_count = sum(1 for c in Complaint.query.all() if c.is_overdue)
-    escalated_count = Complaint.query.filter_by(is_escalated=True).count()
+    actor = get_current_user()
+    req_muni = request.args.get("municipality_id") or request.headers.get("X-Active-Region-Id")
+    muni_id = None
+    if actor.role == "admin":
+        muni_id, err = resolve_admin_active_municipality_id(actor, req_muni)
+        if err:
+            return jsonify({"error": err}), 403
+    elif req_muni:
+        muni_id = int(req_muni)
+
+    muni = db.session.get(Municipality, muni_id) if muni_id else None
+    dash = get_admin_dashboard(municipality_id=muni_id, user=actor)
+    cq = Complaint.query.filter_by(municipality_id=muni_id) if muni_id else Complaint.query
+    overdue_count = sum(1 for c in cq.all() if c.is_overdue)
+    escalated_count = cq.filter_by(is_escalated=True).count()
     return jsonify(
         {
-            "municipality": "Kuppam Municipality",
+            "municipality": muni.name if muni else "All Municipalities (Platform-Wide)",
+            "municipality_code": muni.code if muni else "ALL",
             "kpis": dash["kpis"],
             "overdue_complaints": overdue_count,
             "escalated_complaints": escalated_count,

@@ -118,9 +118,71 @@ class CivicFixVerifier:
         if not notes and is_verified:
             notes.append("Image quality and description are consistent and ready for review.")
 
+        # Evidence-grounded safety hazard indicators (only matched directly from submitted text)
+        lowered_text = combined_text.lower()
+        hazard_rules = [
+            ("exposed wire", "Exposed electrical wiring reported — high electrocution risk"),
+            ("live wire", "Live electrical wire reported — immediate safety hazard"),
+            ("short circuit", "Electrical short circuit / spark hazard reported"),
+            ("sparking", "Electrical sparking reported"),
+            ("open manhole", "Open/uncovered manhole reported — severe fall hazard"),
+            ("broken manhole", "Broken manhole cover reported — pedestrian/traffic risk"),
+            ("cave-in", "Road cave-in / collapse reported — traffic safety risk"),
+            ("deep pothole", "Deep pothole reported — two-wheeler/vehicle accident risk"),
+            ("flooding", "Active flooding/waterlogging reported"),
+            ("sewage overflow", "Sewage overflow reported — public health hazard"),
+            ("fire", "Fire or smoke hazard mentioned in complaint"),
+            ("fallen pole", "Fallen pole or hanging cable reported"),
+            ("collapsed", "Structural collapse mentioned in description"),
+        ]
+        safety_indicators = [
+            label for phrase, label in hazard_rules if phrase in lowered_text
+        ]
+        detected_observations = []
+        if image_info["has_image"]:
+            w, h = image_info.get("width") or 0, image_info.get("height") or 0
+            detected_observations.append(
+                f"Photograph submitted ({w}x{h}px, quality score {round(image_info['quality_score'] * 100)}%)."
+            )
+            if image_info.get("issues"):
+                detected_observations.extend(image_info["issues"])
+        else:
+            detected_observations.append("No photograph attached; assessment relies on submitted text and location.")
+        detected_observations.append(
+            f"Text analysis predicts '{nlp_result['predicted_category']}' ({round(nlp_result['confidence'] * 100)}% NLP confidence)."
+        )
+        if safety_indicators:
+            detected_observations.append(
+                f"{len(safety_indicators)} safety hazard indicator(s) detected in description."
+            )
+
+        # Normalize AI recommendation to Normal / High / Urgent without fabricating danger
+        raw_suggested = (nlp_result.get("suggested_priority") or "medium").lower()
+        if safety_indicators or raw_suggested in ("critical", "urgent"):
+            ai_recommended_priority = "urgent"
+            recommendation_reason = (
+                f"Recommended Urgent due to evidence-backed safety indicator(s): {'; '.join(safety_indicators[:2])}."
+                if safety_indicators
+                else "Recommended Urgent based on high-severity keywords in the submitted description."
+            )
+        elif raw_suggested == "high":
+            ai_recommended_priority = "high"
+            recommendation_reason = "Recommended High based on significant damage/disruption terms in the submitted complaint."
+        else:
+            ai_recommended_priority = "normal"
+            recommendation_reason = "Recommended Normal — no urgent safety hazards were identified from the submitted evidence."
+
+        if dup_result["is_duplicate"]:
+            verification_status = "potential_duplicate"
+        elif is_verified:
+            verification_status = "verified"
+        else:
+            verification_status = "manual_review_required"
+
         return {
             "engine_mode": engine_mode,
             "is_verified": bool(is_verified),
+            "verification_status": verification_status,
             "confidence_score": confidence,
             "detected_category": detected_category,
             "nlp_predicted_category": nlp_result["predicted_category"],
@@ -132,10 +194,19 @@ class CivicFixVerifier:
             "duplicate_of_complaint_id": dup_result["duplicate_of_complaint_id"],
             "duplicate_score": dup_result["duplicate_score"],
             "image_quality_score": image_info["quality_score"],
-            "suggested_priority": nlp_result["suggested_priority"],
+            "suggested_priority": ai_recommended_priority,
+            "ai_recommended_priority": ai_recommended_priority,
+            "recommendation_reason": recommendation_reason,
+            "detected_observations": detected_observations,
+            "safety_indicators": safety_indicators,
             "phash": image_info.get("phash"),
             "analysis_details": {
                 "summary_notes": notes,
+                "recommendation_reason": recommendation_reason,
+                "detected_observations": detected_observations,
+                "safety_indicators": safety_indicators,
+                "verification_status": verification_status,
+                "ai_recommended_priority": ai_recommended_priority,
                 "image": {k: v for k, v in image_info.items() if k != "phash"},
                 "nlp": nlp_result,
                 "clip": clip_result,

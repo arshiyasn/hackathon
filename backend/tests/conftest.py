@@ -9,7 +9,14 @@ from PIL import Image
 
 from app import create_app
 from app.extensions import db
-from app.models import Department, User
+from app.models import (
+    AdminRegionPermission,
+    Department,
+    Municipality,
+    RegionWard,
+    User,
+)
+from app.utils.geo import compute_bbox_from_radius
 
 
 @pytest.fixture()
@@ -29,22 +36,90 @@ def app(tmp_path: Path):
     with application.app_context():
         db.create_all()
 
+        kpm_bbox = compute_bbox_from_radius(12.7488, 78.3422, 20.0)
+        kuppam = Municipality(
+            name="Kuppam Municipality",
+            slug="kuppam-municipality",
+            code="KPM",
+            municipality_type="municipality",
+            country="India",
+            state="Andhra Pradesh",
+            district="Chittoor",
+            city="Kuppam",
+            center_lat=12.7488,
+            center_lng=78.3422,
+            radius_km=20.0,
+            min_lat=kpm_bbox["min_lat"],
+            max_lat=kpm_bbox["max_lat"],
+            min_lng=kpm_bbox["min_lng"],
+            max_lng=kpm_bbox["max_lng"],
+            postal_codes=["517425"],
+            is_active=True,
+        )
+        tpt_bbox = compute_bbox_from_radius(13.6288, 79.4192, 20.0)
+        tirupati = Municipality(
+            name="Tirupati Municipal Corporation",
+            slug="tirupati-municipal-corporation",
+            code="TPT",
+            municipality_type="municipal_corporation",
+            country="India",
+            state="Andhra Pradesh",
+            district="Tirupati",
+            city="Tirupati",
+            center_lat=13.6288,
+            center_lng=79.4192,
+            radius_km=20.0,
+            min_lat=tpt_bbox["min_lat"],
+            max_lat=tpt_bbox["max_lat"],
+            min_lng=tpt_bbox["min_lng"],
+            max_lng=tpt_bbox["max_lng"],
+            postal_codes=["517501"],
+            is_active=True,
+        )
+        db.session.add_all([kuppam, tirupati])
+        db.session.flush()
+
+        ward1 = RegionWard(
+            municipality_id=kuppam.id,
+            name="Ward 1 - Town Center",
+            code="KPM-W01",
+            postal_codes=["517425"],
+            is_active=True,
+        )
+        tpt_ward = RegionWard(
+            municipality_id=tirupati.id,
+            name="Ward 1 - Alipiri",
+            code="TPT-W01",
+            postal_codes=["517501"],
+            is_active=True,
+        )
+        db.session.add_all([ward1, tpt_ward])
+
         sanitation = Department(
+            municipality_id=kuppam.id,
             name="Sanitation Department",
             slug="sanitation",
             description="Waste collection and cleanliness.",
         )
         roads = Department(
+            municipality_id=kuppam.id,
             name="Roads & Transport",
             slug="roads-transport",
             description="Pothole and road repairs.",
         )
         db.session.add_all([sanitation, roads])
+        db.session.flush()
 
         admin = User(
             full_name="Test Admin",
             email="admin@test.local",
             role="admin",
+            municipality_id=kuppam.id,
+            country="India",
+            state="Andhra Pradesh",
+            district="Chittoor",
+            city="Kuppam",
+            region_verified=True,
         )
         admin.set_password("Admin@123")
 
@@ -52,6 +127,14 @@ def app(tmp_path: Path):
             full_name="Test Citizen",
             email="citizen@test.local",
             role="citizen",
+            municipality_id=kuppam.id,
+            ward_id=ward1.id,
+            country="India",
+            state="Andhra Pradesh",
+            district="Chittoor",
+            city="Kuppam",
+            postal_code="517425",
+            region_verified=True,
         )
         citizen.set_password("Citizen@123")
 
@@ -59,10 +142,36 @@ def app(tmp_path: Path):
             full_name="Other Citizen",
             email="other@test.local",
             role="citizen",
+            municipality_id=kuppam.id,
+            ward_id=ward1.id,
+            country="India",
+            state="Andhra Pradesh",
+            district="Chittoor",
+            city="Kuppam",
+            postal_code="517425",
+            region_verified=True,
         )
         other_citizen.set_password("Other@123")
 
-        db.session.add_all([admin, citizen, other_citizen])
+        super_admin = User(
+            full_name="Platform Super Admin",
+            email="superadmin@test.local",
+            role="super_admin",
+            region_verified=True,
+        )
+        super_admin.set_password("SuperAdmin@123")
+
+        db.session.add_all([admin, citizen, other_citizen, super_admin])
+        db.session.flush()
+
+        db.session.add(
+            AdminRegionPermission(
+                admin_user_id=admin.id,
+                municipality_id=kuppam.id,
+                ward_id=None,
+                permission_level="full",
+            )
+        )
         db.session.commit()
 
         yield application

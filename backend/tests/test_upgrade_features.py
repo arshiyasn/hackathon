@@ -406,28 +406,44 @@ def test_admin_platform_endpoints_and_smart_recommender(
     assert cat_create.status_code == 201
     assert len(client.get("/api/categories").get_json()["categories"]) >= 1
 
-    # Settings update
+    # Regional admin MUST NOT mutate platform-wide settings (super_admin only)
+    assert (
+        client.put(
+            "/api/admin/settings",
+            headers=admin_headers,
+            json={"settings": {"max_images_per_complaint": "4", "storage_quota_mb": "250"}},
+        ).status_code
+        == 403
+    )
+    sa_resp = client.post(
+        "/api/auth/admin-login",
+        json={"email": "superadmin@test.local", "password": "SuperAdmin@123"},
+    )
+    assert sa_resp.status_code == 200
+    sa_headers = {"Authorization": f"Bearer {sa_resp.get_json()['access_token']}"}
     upd = client.put(
         "/api/admin/settings",
-        headers=admin_headers,
+        headers=sa_headers,
         json={"settings": {"max_images_per_complaint": "4", "storage_quota_mb": "250"}},
     )
     assert upd.status_code == 200
     assert (
         client.put(
             "/api/admin/settings",
-            headers=admin_headers,
+            headers=sa_headers,
             json={"settings": {"max_images_per_complaint": "-1"}},
         ).status_code
         == 400
     )
 
-    # Storage stats & safe orphan cleanup
+    # Storage stats & safe orphan cleanup (cleanup restricted to super_admin)
+    assert client.get("/api/admin/storage", headers=admin_headers).status_code == 200
+    assert client.post("/api/admin/storage/cleanup", headers=admin_headers).status_code == 403
     orphan_path = Path(app.config["UPLOAD_FOLDER"]) / "orphan_test_file.jpg"
     orphan_path.write_bytes(b"orphaned-data")
     stats = client.get("/api/admin/storage", headers=admin_headers).get_json()
     assert stats["orphaned_files_count"] == 1
-    cleaned = client.post("/api/admin/storage/cleanup", headers=admin_headers).get_json()
+    cleaned = client.post("/api/admin/storage/cleanup", headers=sa_headers).get_json()
     assert cleaned["removed_count"] == 1
     assert not orphan_path.exists()
 

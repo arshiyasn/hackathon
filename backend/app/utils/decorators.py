@@ -1,4 +1,4 @@
-"""Authentication and role-based access control decorators."""
+"""Authentication and role/region-based access control decorators."""
 
 from functools import wraps
 
@@ -22,7 +22,11 @@ def get_current_user() -> User | None:
 
 
 def role_required(*allowed_roles: str):
-    """Require a valid JWT belonging to an active user with an allowed role."""
+    """Require a valid JWT belonging to an active user with an allowed role.
+
+    Note: 'super_admin' automatically satisfies 'admin' checks unless strictly disallowed,
+    while dedicated platform endpoints use @role_required('super_admin').
+    """
 
     def decorator(fn):
         @wraps(fn)
@@ -31,7 +35,10 @@ def role_required(*allowed_roles: str):
             user = get_current_user()
             if not user or not user.is_active:
                 return jsonify({"error": "Authentication required or account disabled."}), 401
-            if user.role not in allowed_roles:
+            effective_allowed = set(allowed_roles)
+            if "admin" in effective_allowed:
+                effective_allowed.add("super_admin")
+            if user.role not in effective_allowed:
                 return jsonify(
                     {
                         "error": "Insufficient permissions.",

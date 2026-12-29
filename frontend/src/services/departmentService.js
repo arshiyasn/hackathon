@@ -1,9 +1,9 @@
 import api from './api';
 
 export const departmentService = {
-  async list(includeStats = true) {
+  async list(includeStats = true, extraParams = {}) {
     const { data } = await api.get('/departments', {
-      params: { include_stats: includeStats ? 1 : 0 },
+      params: { include_stats: includeStats ? 1 : 0, ...extraParams },
     });
     return data.departments;
   },

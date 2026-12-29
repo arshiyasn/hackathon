@@ -277,11 +277,14 @@ def seed_database() -> dict:
 
     db.session.commit()
     from app.services.backfill_service import backfill_upgrade_data
+    from app.services.region_service import seed_and_backfill_regions
 
     backfill_stats = backfill_upgrade_data()
+    region_stats = seed_and_backfill_regions()
     return {
         "departments": len(dept_map),
         "users": User.query.count(),
         "new_complaints": created_complaints,
         "backfill": backfill_stats,
+        "regions": region_stats,
     }

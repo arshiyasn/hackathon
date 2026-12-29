@@ -1,13 +1,8 @@
 import api, { clearAuthTokens, setAuthTokens } from './api';
 
 export const authService = {
-  async register({ full_name, email, password, phone }) {
-    const { data } = await api.post('/auth/register', {
-      full_name,
-      email,
-      password,
-      phone: phone || null,
-    });
+  async register(payload) {
+    const { data } = await api.post('/auth/register', payload);
     setAuthTokens(data.access_token, data.refresh_token);
     return data;
   },
@@ -16,6 +11,18 @@ export const authService = {
     const body = { email, password };
     if (expected_role) body.expected_role = expected_role;
     const { data } = await api.post('/auth/login', body);
+    setAuthTokens(data.access_token, data.refresh_token);
+    return data;
+  },
+
+  async adminLogin({ email, password }) {
+    const { data } = await api.post('/auth/admin-login', { email, password });
+    setAuthTokens(data.access_token, data.refresh_token);
+    return data;
+  },
+
+  async officerLogin({ email, password }) {
+    const { data } = await api.post('/auth/officer-login', { email, password });
     setAuthTokens(data.access_token, data.refresh_token);
     return data;
   },
@@ -38,11 +45,13 @@ export const authService = {
     return data.user;
   },
 
-  async updateProfile({ full_name, phone }) {
-    const { data } = await api.put('/auth/me', {
-      full_name,
-      phone: phone || null,
-    });
+  async updateProfile(payload) {
+    const { data } = await api.put('/auth/me', payload);
+    return data;
+  },
+
+  async changePassword({ current_password, new_password }) {
+    const { data } = await api.post('/auth/change-password', { current_password, new_password });
     return data;
   },
 

@@ -23,6 +23,7 @@ import { StatusUpdateModal } from '../../components/complaints/ActionModals';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { complaintService } from '../../services/complaintService';
+import { regionService } from '../../services/regionService';
 import { adminService } from '../../services/adminService';
 import { aiService } from '../../services/aiService';
 import { CIVIC_CATEGORIES, PRIORITY_OPTIONS } from '../../utils/constants';
@@ -399,6 +400,23 @@ export function OfficerDashboardPage() {
                   />
 
                   <div className="flex flex-wrap gap-2 pt-2">
+                    {selected.status === 'assigned' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await regionService.acceptComplaint(selected.tracking_code);
+                            toast.success(`Accepted ${selected.tracking_code}.`);
+                            await loadComplaints();
+                          } catch (err) {
+                            toast.error(extractErrorMessage(err));
+                          }
+                        }}
+                        className="px-4 py-2.5 rounded-xl text-sm font-semibold text-white bg-navy hover:bg-navy-light"
+                      >
+                        Accept Assignment
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setStatusTarget(selected)}
@@ -406,6 +424,25 @@ export function OfficerDashboardPage() {
                     >
                       Update Status & Work Remarks
                     </button>
+                    {!['resolved', 'rejected', 'withdrawn'].includes(selected.status) && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const reason = window.prompt('Reason for requesting reassignment:');
+                          if (!reason || reason.trim().length < 5) return;
+                          try {
+                            await regionService.requestReassignment(selected.tracking_code, reason.trim());
+                            toast.success('Reassignment request sent.');
+                            await loadComplaints();
+                          } catch (err) {
+                            toast.error(extractErrorMessage(err));
+                          }
+                        }}
+                        className="px-4 py-2.5 rounded-xl text-sm font-semibold border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                      >
+                        Request Reassignment
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleReverify(selected)}

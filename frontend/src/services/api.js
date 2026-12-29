@@ -5,6 +5,7 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
 export const TOKEN_KEYS = {
   access: 'civicfix_access_token',
   refresh: 'civicfix_refresh_token',
+  activeRegion: 'civicfix_active_region_id',
 };
 
 export function getAccessToken() {
@@ -15,6 +16,18 @@ export function getRefreshToken() {
   return sessionStorage.getItem(TOKEN_KEYS.refresh);
 }
 
+export function getActiveRegionId() {
+  return sessionStorage.getItem(TOKEN_KEYS.activeRegion);
+}
+
+export function setActiveRegionId(regionId) {
+  if (regionId !== null && regionId !== undefined && String(regionId) !== '') {
+    sessionStorage.setItem(TOKEN_KEYS.activeRegion, String(regionId));
+  } else {
+    sessionStorage.removeItem(TOKEN_KEYS.activeRegion);
+  }
+}
+
 export function setAuthTokens(accessToken, refreshToken) {
   if (accessToken) sessionStorage.setItem(TOKEN_KEYS.access, accessToken);
   if (refreshToken) sessionStorage.setItem(TOKEN_KEYS.refresh, refreshToken);
@@ -23,6 +36,7 @@ export function setAuthTokens(accessToken, refreshToken) {
 export function clearAuthTokens() {
   sessionStorage.removeItem(TOKEN_KEYS.access);
   sessionStorage.removeItem(TOKEN_KEYS.refresh);
+  sessionStorage.removeItem(TOKEN_KEYS.activeRegion);
 }
 
 const api = axios.create({
@@ -30,12 +44,16 @@ const api = axios.create({
   timeout: 20000,
 });
 
-// Attach JWT access token to outgoing requests
+// Attach JWT access token and active region header to outgoing requests
 api.interceptors.request.use(
   (config) => {
     const token = getAccessToken();
     if (token && !config.headers.Authorization) {
       config.headers.Authorization = `Bearer ${token}`;
+    }
+    const regionId = getActiveRegionId();
+    if (regionId && !config.headers['X-Active-Region-Id']) {
+      config.headers['X-Active-Region-Id'] = regionId;
     }
     return config;
   },
@@ -63,6 +81,8 @@ api.interceptors.response.use(
 
     const isAuthRoute =
       url.includes('/auth/login') ||
+      url.includes('/auth/admin-login') ||
+      url.includes('/auth/officer-login') ||
       url.includes('/auth/register') ||
       url.includes('/auth/google') ||
       url.includes('/auth/refresh');

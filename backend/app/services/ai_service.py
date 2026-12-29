@@ -66,6 +66,9 @@ def verify_complaint(
 
     if result.get("phash"):
         complaint.image_phash = result["phash"]
+    # Always store AI recommendation transparently WITHOUT overriding admin's final priority
+    if result.get("suggested_priority"):
+        complaint.ai_recommended_priority = result["suggested_priority"]
 
     verification = AIVerification(
         complaint_id=complaint.id,

@@ -19,7 +19,10 @@ def recommend_officers_for_complaint(complaint: Complaint, limit: int = 5) -> di
     )
     target_dept_id = complaint.department_id or (preferred_dept.id if preferred_dept else None)
 
-    officers = User.query.filter_by(role="officer", is_active=True).all()
+    officers_q = User.query.filter_by(role="officer", is_active=True)
+    if complaint.municipality_id is not None:
+        officers_q = officers_q.filter(User.municipality_id == complaint.municipality_id)
+    officers = officers_q.all()
     active_statuses = ("submitted", "ai_verified", "pending_review", "assigned", "in_progress")
 
     ranked = []
@@ -96,10 +99,13 @@ def recommend_officers_for_complaint(complaint: Complaint, limit: int = 5) -> di
     }
 
 
-def get_location_hotspot_analytics(days: int = 90) -> dict:
+def get_location_hotspot_analytics(days: int = 90, municipality_id: int | None = None) -> dict:
     """Compute frequently reported locations, pending hotspots, and recurring categories."""
     cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
-    recent_complaints = Complaint.query.filter(Complaint.created_at >= cutoff).all()
+    cq = Complaint.query.filter(Complaint.created_at >= cutoff)
+    if municipality_id is not None:
+        cq = cq.filter(Complaint.municipality_id == municipality_id)
+    recent_complaints = cq.all()
 
     area_buckets: dict[str, dict] = defaultdict(
         lambda: {

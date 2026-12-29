@@ -33,8 +33,14 @@ const ComplaintDetailPage = lazy(() =>
 const ProfilePage = lazy(() =>
   import('./pages/citizen/ProfilePage').then((m) => ({ default: m.ProfilePage }))
 );
+const FeedbackPage = lazy(() =>
+  import('./pages/citizen/FeedbackPage').then((m) => ({ default: m.FeedbackPage }))
+);
 const AdminDashboardPage = lazy(() =>
   import('./pages/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage }))
+);
+const SuperAdminDashboardPage = lazy(() =>
+  import('./pages/admin/SuperAdminDashboardPage').then((m) => ({ default: m.SuperAdminDashboardPage }))
 );
 const OfficerDashboardPage = lazy(() =>
   import('./pages/admin/OfficerDashboardPage').then((m) => ({ default: m.OfficerDashboardPage }))
@@ -66,7 +72,7 @@ export default function App() {
               <Route
                 path="/map"
                 element={
-                  <ProtectedRoute allowedRoles={['admin', 'officer']}>
+                  <ProtectedRoute allowedRoles={['admin', 'super_admin', 'officer']}>
                     <PublicMapPage />
                   </ProtectedRoute>
                 }
@@ -76,7 +82,7 @@ export default function App() {
               <Route
                 path="/dashboard"
                 element={
-                  <ProtectedRoute allowedRoles={['citizen', 'admin', 'officer']}>
+                  <ProtectedRoute allowedRoles={['citizen', 'admin', 'super_admin', 'officer']}>
                     <CitizenDashboardPage />
                   </ProtectedRoute>
                 }
@@ -84,7 +90,7 @@ export default function App() {
               <Route
                 path="/report"
                 element={
-                  <ProtectedRoute allowedRoles={['citizen', 'admin', 'officer']}>
+                  <ProtectedRoute allowedRoles={['citizen', 'admin', 'super_admin', 'officer']}>
                     <ReportComplaintPage />
                   </ProtectedRoute>
                 }
@@ -92,7 +98,7 @@ export default function App() {
               <Route
                 path="/my-complaints"
                 element={
-                  <ProtectedRoute allowedRoles={['citizen', 'admin', 'officer']}>
+                  <ProtectedRoute allowedRoles={['citizen', 'admin', 'super_admin', 'officer']}>
                     <MyComplaintsPage />
                   </ProtectedRoute>
                 }
@@ -100,15 +106,23 @@ export default function App() {
               <Route
                 path="/complaints/:identifier"
                 element={
-                  <ProtectedRoute allowedRoles={['citizen', 'admin', 'officer']}>
+                  <ProtectedRoute allowedRoles={['citizen', 'admin', 'super_admin', 'officer']}>
                     <ComplaintDetailPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/feedback"
+                element={
+                  <ProtectedRoute allowedRoles={['citizen', 'admin', 'super_admin', 'officer']}>
+                    <FeedbackPage />
                   </ProtectedRoute>
                 }
               />
               <Route
                 path="/profile"
                 element={
-                  <ProtectedRoute allowedRoles={['citizen', 'admin', 'officer']}>
+                  <ProtectedRoute allowedRoles={['citizen', 'admin', 'super_admin', 'officer']}>
                     <ProfilePage />
                   </ProtectedRoute>
                 }
@@ -118,8 +132,18 @@ export default function App() {
               <Route
                 path="/admin"
                 element={
-                  <ProtectedRoute allowedRoles={['admin']}>
+                  <ProtectedRoute allowedRoles={['admin', 'super_admin']}>
                     <AdminDashboardPage />
+                  </ProtectedRoute>
+                }
+              />
+
+              {/* Super Admin route */}
+              <Route
+                path="/super-admin"
+                element={
+                  <ProtectedRoute allowedRoles={['super_admin']}>
+                    <SuperAdminDashboardPage />
                   </ProtectedRoute>
                 }
               />
@@ -128,7 +152,7 @@ export default function App() {
               <Route
                 path="/officer"
                 element={
-                  <ProtectedRoute allowedRoles={['officer', 'admin']}>
+                  <ProtectedRoute allowedRoles={['officer', 'admin', 'super_admin']}>
                     <OfficerDashboardPage />
                   </ProtectedRoute>
                 }

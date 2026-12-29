@@ -11,8 +11,8 @@ export const analyticsService = {
     return data;
   },
 
-  async getAdminDashboard() {
-    const { data } = await api.get('/admin/dashboard');
+  async getAdminDashboard(params = {}) {
+    const { data } = await api.get('/admin/dashboard', { params });
     return data;
   },
 

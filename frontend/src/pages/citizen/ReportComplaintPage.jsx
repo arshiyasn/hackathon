@@ -24,7 +24,8 @@ import { ErrorBanner } from '../../components/common/States';
 import { CITIZEN_NAV_ITEMS } from './CitizenDashboardPage';
 import { complaintService } from '../../services/complaintService';
 import { platformService } from '../../services/platformService';
-import { useLanguage } from '../../context/LanguageContext';
+import { regionService } from '../../services/regionService';
+import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import {
   CATEGORY_UPLOAD_GUIDELINES,
@@ -43,14 +44,17 @@ const STEPS = [
 ];
 
 export function ReportComplaintPage() {
+  const { user } = useAuth();
   const toast = useToast();
-  const { t } = useLanguage();
   const [step, setStep] = useState(1);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [submittedComplaint, setSubmittedComplaint] = useState(null);
   const [categories, setCategories] = useState([]);
+  const [muniWards, setMuniWards] = useState([]);
+  const [homeMuni, setHomeMuni] = useState(null);
+  const [regionCheck, setRegionCheck] = useState({ status: 'idle', allowed: true, message: '' });
   const [detectingGps, setDetectingGps] = useState(false);
   const [geocoding, setGeocoding] = useState(false);
   const [resolvedAddress, setResolvedAddress] = useState('');
@@ -65,10 +69,10 @@ export function ReportComplaintPage() {
     category: '',
     description: '',
     priority: '',
-    ward: KUPPAM_WARDS[0],
+    ward: user?.ward_name || KUPPAM_WARDS[0],
     landmark: '',
-    latitude: KUPPAM_CENTER.lat,
-    longitude: KUPPAM_CENTER.lng,
+    latitude: user?.home_latitude || KUPPAM_CENTER.lat,
+    longitude: user?.home_longitude || KUPPAM_CENTER.lng,
     locationConfirmed: false,
   });
 
@@ -83,6 +87,51 @@ export function ReportComplaintPage() {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!user?.municipality_id) return;
+    regionService
+      .getMunicipalityWards(user.municipality_id)
+      .then((res) => {
+        if (res?.municipality) {
+          setHomeMuni(res.municipality);
+          setForm((prev) => ({
+            ...prev,
+            latitude: user.home_latitude || res.municipality.center_lat,
+            longitude: user.home_longitude || res.municipality.center_lng,
+          }));
+        }
+        if (res?.wards?.length) {
+          setMuniWards(res.wards.map((w) => w.name));
+          if (!user?.ward_name) {
+            setForm((prev) => ({ ...prev, ward: res.wards[0].name }));
+          }
+        }
+      })
+      .catch(() => {});
+  }, [user?.municipality_id, user?.home_latitude, user?.home_longitude, user?.ward_name]);
+
+  const checkRegionBoundary = async (lat, lng) => {
+    setRegionCheck((prev) => ({ ...prev, status: 'checking' }));
+    try {
+      const check = await regionService.validateLocation({
+        latitude: lat,
+        longitude: lng,
+        ward: form.ward,
+        address_label: form.landmark,
+      });
+      setRegionCheck({
+        status: check.allowed ? 'valid' : 'blocked',
+        allowed: Boolean(check.allowed),
+        message: check.message,
+      });
+      return check;
+    } catch (err) {
+      const msg = extractErrorMessage(err, 'Unable to validate region boundary.');
+      setRegionCheck({ status: 'blocked', allowed: false, message: msg });
+      return { allowed: false, message: msg };
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -126,6 +175,7 @@ export function ReportComplaintPage() {
       locationConfirmed: true,
     }));
     runReverseGeocode(lat, lng);
+    checkRegionBoundary(lat, lng);
   };
 
   const handleDetectLocation = () => {
@@ -144,9 +194,9 @@ export function ReportComplaintPage() {
           longitude: lng,
           locationConfirmed: true,
         }));
-        await runReverseGeocode(lat, lng);
+        await Promise.all([runReverseGeocode(lat, lng), checkRegionBoundary(lat, lng)]);
         setDetectingGps(false);
-        toast.success('Current GPS location detected.');
+        toast.success('Current GPS location detected and verified.');
       },
       () => {
         setDetectingGps(false);
@@ -223,7 +273,14 @@ export function ReportComplaintPage() {
     return true;
   };
 
-  const nextStep = () => {
+  const nextStep = async () => {
+    if (step === 2) {
+      const check = await checkRegionBoundary(form.latitude, form.longitude);
+      if (!check.allowed) {
+        setError(check.message || 'Location is outside your registered service region.');
+        return;
+      }
+    }
     if (validateStep(step)) {
       setStep((s) => Math.min(4, s + 1));
     }
@@ -231,6 +288,11 @@ export function ReportComplaintPage() {
 
   const handleSubmit = async () => {
     if (!validateStep(1) || !validateStep(2)) return;
+    const check = await checkRegionBoundary(form.latitude, form.longitude);
+    if (!check.allowed) {
+      setError(check.message || 'Submission blocked: outside your registered service region.');
+      return;
+    }
     setSubmitting(true);
     setUploadProgress(0);
     setError('');
@@ -437,7 +499,7 @@ export function ReportComplaintPage() {
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                   <label className="block text-sm font-medium text-navy">
-                    {t('descriptionLabel')} <span className="text-red-500">*</span>
+                    Description <span className="text-red-500">*</span>
                   </label>
                   <VoiceInputButton
                     onTranscript={(spoken) =>
@@ -482,7 +544,7 @@ export function ReportComplaintPage() {
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-purple-50 text-civic-purple border border-purple-200 hover:bg-purple-100 disabled:opacity-50"
                   >
                     {assisting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                    {t('aiAssistBtn')}
+                    Analyze with AI Assistant
                   </button>
                 </div>
 
@@ -506,7 +568,7 @@ export function ReportComplaintPage() {
                         }}
                         className="px-3 py-1 rounded-lg bg-civic-purple text-white font-semibold hover:opacity-95"
                       >
-                        {t('aiAssistApplying')}
+                        Apply AI Suggestions
                       </button>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700">
@@ -562,6 +624,28 @@ export function ReportComplaintPage() {
                 </button>
               </div>
 
+              {homeMuni && (
+                <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong className="text-navy">Authorized Jurisdiction:</strong>{' '}
+                    <span className="text-civic-teal font-semibold">{homeMuni.name}</span>
+                    {homeMuni.district ? ` · ${homeMuni.district} District` : ''}
+                  </span>
+                  {regionCheck.status === 'valid' && (
+                    <span className="text-emerald-700 font-semibold">✓ Inside Authorized Jurisdiction</span>
+                  )}
+                  {regionCheck.status === 'blocked' && (
+                    <span className="text-red-700 font-semibold">✕ Outside Authorized Jurisdiction</span>
+                  )}
+                </div>
+              )}
+
+              {regionCheck.status === 'blocked' && (
+                <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs text-red-800">
+                  {regionCheck.message}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-navy mb-1">Ward</label>
@@ -570,7 +654,7 @@ export function ReportComplaintPage() {
                     onChange={(e) => setForm({ ...form, ward: e.target.value })}
                     className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-civic-teal"
                   >
-                    {KUPPAM_WARDS.map((w) => (
+                    {(muniWards.length > 0 ? muniWards : KUPPAM_WARDS).map((w) => (
                       <option key={w} value={w}>{w}</option>
                     ))}
                   </select>
@@ -642,7 +726,7 @@ export function ReportComplaintPage() {
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 disabled:opacity-60"
                 >
                   {checkingDupes ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <AlertTriangle className="w-3.5 h-3.5" />}
-                  {t('checkDuplicates')}
+                  Check for Nearby Similar Complaints
                 </button>
 
                 {similarMatches && (
@@ -673,7 +757,7 @@ export function ReportComplaintPage() {
                               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-civic-teal text-white hover:bg-civic-teal-dark disabled:opacity-60"
                             >
                               <ThumbsUp className="w-3.5 h-3.5" />
-                              {supportedIds[m.id] ? `Supported (${supportedIds[m.id]})` : `${t('supportExisting')} (${m.support_count || 0})`}
+                              {supportedIds[m.id] ? `Supported (${supportedIds[m.id]})` : `Support Existing (${m.support_count || 0})`}
                             </button>
                           </div>
                         ))}

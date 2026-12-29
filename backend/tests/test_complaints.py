@@ -23,7 +23,7 @@ def test_submit_complaint_with_photo_and_ai_verification(client, citizen_headers
     )
     assert resp.status_code == 201, resp.get_json()
     complaint = resp.get_json()["complaint"]
-    assert complaint["tracking_code"].startswith("CF-")
+    assert complaint["tracking_code"].startswith("CFA-")
     assert complaint["image_url"].startswith("/uploads/complaints/")
     assert complaint["ai_verification"] is not None
     assert complaint["ai_verification"]["is_duplicate"] is False

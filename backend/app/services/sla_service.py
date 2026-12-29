@@ -62,18 +62,17 @@ def backfill_sla_deadlines() -> dict:
     }
 
 
-def check_and_escalate_overdue_complaints(actor_user_id: int | None = None) -> dict:
+def check_and_escalate_overdue_complaints(actor_user_id: int | None = None, municipality_id: int | None = None) -> dict:
     """Identify overdue active complaints, escalate them, notify officers/admins, and log history."""
     now = _utcnow()
-    overdue_rows = (
-        Complaint.query.filter(
-            Complaint.status.in_(ACTIVE_SLA_STATUSES),
-            Complaint.sla_deadline_at.isnot(None),
-            Complaint.sla_deadline_at < now,
-        )
-        .order_by(Complaint.sla_deadline_at.asc())
-        .all()
+    q = Complaint.query.filter(
+        Complaint.status.in_(ACTIVE_SLA_STATUSES),
+        Complaint.sla_deadline_at.isnot(None),
+        Complaint.sla_deadline_at < now,
     )
+    if municipality_id is not None:
+        q = q.filter(Complaint.municipality_id == municipality_id)
+    overdue_rows = q.order_by(Complaint.sla_deadline_at.asc()).all()
 
     newly_escalated = []
     already_escalated = 0
