@@ -206,7 +206,10 @@ export function CitizenDashboardPage() {
                           </div>
                           <div className="text-xs text-slate-400 mt-0.5">
                             Submitted {formatRelativeTime(c.created_at)}
-                            {c.address_label ? ` · ${c.address_label}` : ''}
+                            {c.department_name ? ` · ${c.department_name}` : ''}
+                            {c.sla_deadline_at && !['resolved', 'rejected', 'withdrawn'].includes(c.status)
+                              ? ` · Due ${new Date(c.sla_deadline_at).toLocaleDateString()}`
+                              : ''}
                           </div>
                         </Link>
 

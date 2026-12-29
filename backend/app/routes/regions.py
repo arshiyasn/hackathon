@@ -950,3 +950,115 @@ def sa_audit_logs():
 def sa_list_settings():
     rows = PlatformSetting.query.order_by(PlatformSetting.key.asc()).all()
     return jsonify({"settings": [s.to_dict() for s in rows]})
+
+
+@super_admin_bp.get("/sla/overview")
+@role_required("super_admin")
+def sa_sla_overview():
+    """Platform-wide SLA monitoring across all Andhra Pradesh regions (Super Admin only)."""
+    from app.services.sla_service import get_sla_monitoring_summary
+
+    req_muni = request.args.get("municipality_id")
+    muni_id = None
+    if req_muni not in (None, ""):
+        try:
+            muni_id = int(req_muni)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid municipality_id."}), 400
+    return jsonify(get_sla_monitoring_summary(municipality_id=muni_id))
+
+
+@super_admin_bp.get("/officers")
+@role_required("super_admin")
+def sa_list_officers():
+    """List active municipal officers (optionally filtered by municipality) for reassignment."""
+    req_muni = request.args.get("municipality_id")
+    q = User.query.filter_by(role="officer", is_active=True)
+    if req_muni not in (None, ""):
+        try:
+            q = q.filter(User.municipality_id == int(req_muni))
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid municipality_id."}), 400
+    officers = q.order_by(User.full_name.asc()).all()
+    return jsonify({"officers": [o.to_dict() for o in officers]})
+
+
+@super_admin_bp.post("/complaints/<identifier>/remind")
+@role_required("super_admin")
+def sa_send_sla_reminder(identifier: str):
+    from app.services.complaint_service import get_complaint_by_identifier
+    from app.services.sla_service import send_sla_reminder
+
+    actor = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    note = (request.get_json(silent=True) or {}).get("note")
+    res = send_sla_reminder(complaint, actor=actor, note=note)
+    return jsonify({"message": "Reminder dispatched to officer and municipal admin(s).", "reminder": res})
+
+
+@super_admin_bp.post("/complaints/<identifier>/reassign")
+@role_required("super_admin")
+def sa_reassign_complaint(identifier: str):
+    """Super Admin reassignment of a delayed complaint while preserving full assignment history."""
+    from app.services.complaint_service import assign_department_to_complaint, get_complaint_by_identifier
+
+    actor = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    body = request.get_json(silent=True) or {}
+    officer_id = body.get("officer_id")
+    if not officer_id:
+        return jsonify({"error": "Select an officer to reassign this complaint."}), 400
+    officer = db.session.get(User, int(officer_id))
+    if not officer or officer.role != "officer" or not officer.is_active:
+        return jsonify({"error": "Selected officer account not found or inactive."}), 404
+    if complaint.municipality_id and officer.municipality_id and officer.municipality_id != complaint.municipality_id:
+        return jsonify({"error": "Officer must belong to the same Andhra Pradesh municipality."}), 400
+
+    dept = db.session.get(Department, officer.department_id) if officer.department_id else complaint.department
+    if not dept:
+        dept = Department.query.filter_by(municipality_id=complaint.municipality_id, is_active=True).first()
+    if not dept:
+        return jsonify({"error": "No active department found for this municipality."}), 400
+
+    note = (body.get("note") or "").strip() or f"Reassigned by Super Admin {actor.full_name} due to SLA delay."
+    updated = assign_department_to_complaint(
+        complaint,
+        department=dept,
+        actor=actor,
+        assigned_officer=officer,
+        note=note,
+    )
+    return jsonify({
+        "message": f"Complaint reassigned to {officer.full_name} ({dept.name}).",
+        "complaint": updated.to_dict(include_details=True),
+    })
+
+
+@super_admin_bp.patch("/complaints/<identifier>/delay-reason")
+@role_required("super_admin")
+def sa_delay_reason(identifier: str):
+    from app.services.complaint_service import get_complaint_by_identifier
+    from app.services.sla_service import record_delay_reason
+
+    actor = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    reason = ((request.get_json(silent=True) or {}).get("reason") or "").strip()
+    if len(reason) < 5:
+        return jsonify({"error": "Enter a delay reason (min 5 characters)."}), 400
+    updated = record_delay_reason(complaint, actor=actor, reason=reason)
+    return jsonify({"message": "Delay reason saved.", "complaint": updated.to_dict(include_details=True)})
+
+
+@super_admin_bp.post("/sla/run-check")
+@role_required("super_admin")
+def sa_run_sla_check():
+    from app.services.sla_service import run_sla_monitoring_cycle
+
+    actor = get_current_user()
+    return jsonify(run_sla_monitoring_cycle(actor_user_id=actor.id))

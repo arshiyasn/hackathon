@@ -80,6 +80,70 @@ export const regionService = {
     return data;
   },
 
+  async acknowledgeComplaint(identifier) {
+    const { data } = await api.post(`/complaints/${encodeURIComponent(identifier)}/acknowledge`);
+    return data;
+  },
+
+  async startWork(identifier, note = '') {
+    const { data } = await api.post(`/complaints/${encodeURIComponent(identifier)}/start-work`, { note });
+    return data;
+  },
+
+  // Admin & Super Admin SLA Monitoring APIs
+  async getAdminSlaOverview(params = {}) {
+    const { data } = await api.get('/admin/sla/overview', { params });
+    return data;
+  },
+
+  async adminSendReminder(identifier, note = '') {
+    const { data } = await api.post(`/admin/complaints/${encodeURIComponent(identifier)}/remind`, { note });
+    return data;
+  },
+
+  async adminRecordDelayReason(identifier, reason) {
+    const { data } = await api.patch(`/admin/complaints/${encodeURIComponent(identifier)}/delay-reason`, { reason });
+    return data;
+  },
+
+  async adminEscalateToSuperAdmin(identifier, reason) {
+    const { data } = await api.post(`/admin/complaints/${encodeURIComponent(identifier)}/escalate`, { reason });
+    return data;
+  },
+
+  async saGetSlaOverview(params = {}) {
+    const { data } = await api.get('/super-admin/sla/overview', { params });
+    return data;
+  },
+
+  async saListOfficers(params = {}) {
+    const { data } = await api.get('/super-admin/officers', { params });
+    return data.officers || [];
+  },
+
+  async saSendReminder(identifier, note = '') {
+    const { data } = await api.post(`/super-admin/complaints/${encodeURIComponent(identifier)}/remind`, { note });
+    return data;
+  },
+
+  async saReassignComplaint(identifier, officer_id, note = '') {
+    const { data } = await api.post(`/super-admin/complaints/${encodeURIComponent(identifier)}/reassign`, {
+      officer_id,
+      note,
+    });
+    return data;
+  },
+
+  async saRecordDelayReason(identifier, reason) {
+    const { data } = await api.patch(`/super-admin/complaints/${encodeURIComponent(identifier)}/delay-reason`, { reason });
+    return data;
+  },
+
+  async saRunSlaCheck() {
+    const { data } = await api.post('/super-admin/sla/run-check');
+    return data;
+  },
+
   async requestReassignment(identifier, reason) {
     const { data } = await api.post(`/complaints/${encodeURIComponent(identifier)}/request-reassignment`, { reason });
     return data;

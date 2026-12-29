@@ -112,6 +112,21 @@ class Complaint(db.Model):
     location_validated = db.Column(db.Boolean, nullable=False, default=True, server_default="1")
     location_validation_method = db.Column(db.String(40), nullable=True)
     first_response_at = db.Column(db.DateTime, nullable=True)
+    assigned_at = db.Column(db.DateTime, nullable=True, index=True)
+    acknowledged_at = db.Column(db.DateTime, nullable=True, index=True)
+    acknowledged_by_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", name="fk_complaints_acknowledged_by", ondelete="SET NULL"),
+        nullable=True,
+    )
+    work_started_at = db.Column(db.DateTime, nullable=True)
+    sla_status = db.Column(db.String(40), nullable=False, default="on_track", server_default="on_track", index=True)
+    delay_reason = db.Column(db.Text, nullable=True)
+    ack_reminder_sent_at = db.Column(db.DateTime, nullable=True)
+    ack_escalated_at = db.Column(db.DateTime, nullable=True)
+    approaching_alert_sent_at = db.Column(db.DateTime, nullable=True)
+    breach_alert_sent_at = db.Column(db.DateTime, nullable=True)
+    last_reminder_sent_at = db.Column(db.DateTime, nullable=True)
     expected_resolution_at = db.Column(db.DateTime, nullable=True)
     queue_score = db.Column(db.Float, nullable=False, default=0.0, server_default="0")
     reassignment_requested = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
@@ -125,6 +140,7 @@ class Complaint(db.Model):
     assigned_officer = db.relationship("User", foreign_keys=[assigned_officer_id])
     priority_overridden_by = db.relationship("User", foreign_keys=[priority_overridden_by_id])
     priority_approved_by = db.relationship("User", foreign_keys=[priority_approved_by_id])
+    acknowledged_by = db.relationship("User", foreign_keys=[acknowledged_by_id])
     department = db.relationship("Department", back_populates="complaints")
     municipality = db.relationship("Municipality")
     region_ward = db.relationship("RegionWard")
@@ -177,13 +193,77 @@ class Complaint(db.Model):
         cascade="all, delete-orphan",
     )
 
+    def compute_sla_metrics(self, now: datetime | None = None) -> dict:
+        ts = now or utcnow()
+        terminal = self.status in ("resolved", "rejected", "withdrawn")
+        created = self.created_at or ts
+        elapsed_hours = max(0.0, (ts - created).total_seconds() / 3600.0)
+        assign_base = self.assigned_at or (self.created_at if self.assigned_officer_id else None)
+        unack_hours = (
+            max(0.0, (ts - assign_base).total_seconds() / 3600.0)
+            if (assign_base and not self.acknowledged_at and not terminal)
+            else 0.0
+        )
+        deadline = self.sla_deadline_at or self.expected_resolution_at
+        remaining_seconds = 0 if terminal else (int((deadline - ts).total_seconds()) if deadline else None)
+        is_overdue = bool(not terminal and deadline and ts > deadline)
+        is_breached = bool(not terminal and (elapsed_hours >= 72.0 or self.sla_status == "breached"))
+        is_approaching = bool(
+            not terminal
+            and not is_breached
+            and (elapsed_hours >= 48.0 or (is_overdue and elapsed_hours < 72.0) or self.sla_status == "approaching_breach")
+        )
+        is_unack_24h = bool(not terminal and self.assigned_officer_id and not self.acknowledged_at and unack_hours >= 24.0)
+        is_awaiting_ack = bool(not terminal and self.assigned_officer_id and not self.acknowledged_at)
+        resolved_within_2_days = bool(
+            self.status == "resolved"
+            and self.resolved_at
+            and (self.resolved_at - created).total_seconds() <= 48.0 * 3600.0
+        )
+
+        if self.status == "resolved":
+            if self.resolved_at and (self.resolved_at - created).total_seconds() <= 72.0 * 3600.0:
+                stage = "resolved_on_time"
+            else:
+                stage = "resolved_late"
+        elif terminal:
+            stage = self.status
+        elif is_breached:
+            stage = "breached"
+        elif is_approaching:
+            stage = "approaching_breach"
+        elif is_unack_24h:
+            stage = "unacknowledged"
+        elif is_awaiting_ack and unack_hours >= 12.0:
+            stage = "ack_reminder_due"
+        elif is_awaiting_ack:
+            stage = "awaiting_acknowledgement"
+        else:
+            stage = "on_track"
+
+        return {
+            "sla_stage": stage,
+            "remaining_seconds": remaining_seconds,
+            "is_overdue": is_overdue or is_breached,
+            "is_breached": is_breached,
+            "is_approaching_breach": is_approaching,
+            "is_awaiting_acknowledgement": is_awaiting_ack,
+            "is_unacknowledged_24h": is_unack_24h,
+            "elapsed_hours": round(elapsed_hours, 1),
+            "unacknowledged_hours": round(unack_hours, 1),
+            "resolved_within_2_days": resolved_within_2_days,
+        }
+
     @property
     def is_overdue(self) -> bool:
-        if not self.sla_deadline_at:
-            return False
         if self.status in ("resolved", "rejected", "withdrawn"):
             return False
-        return utcnow() > self.sla_deadline_at
+        now = utcnow()
+        if self.sla_deadline_at and now > self.sla_deadline_at:
+            return True
+        if self.created_at and (now - self.created_at).total_seconds() >= 72.0 * 3600.0:
+            return True
+        return False
 
     @property
     def sla_remaining_seconds(self) -> int | None:
@@ -220,6 +300,7 @@ class Complaint(db.Model):
         primary_img_url = evidence_imgs[0]["url"] if evidence_imgs else self.image_url
         primary_res_url = resolution_imgs[-1]["url"] if resolution_imgs else self.resolution_image_url
         latest_feedback = self.feedbacks[0].to_dict() if self.feedbacks else None
+        sla = self.compute_sla_metrics()
 
         data = {
             "id": self.id,
@@ -262,6 +343,13 @@ class Complaint(db.Model):
             "location_validated": bool(self.location_validated),
             "location_validation_method": self.location_validation_method,
             "first_response_at": self.first_response_at.isoformat() if self.first_response_at else None,
+            "assigned_at": self.assigned_at.isoformat() if self.assigned_at else None,
+            "acknowledged_at": self.acknowledged_at.isoformat() if self.acknowledged_at else None,
+            "acknowledged_by_id": self.acknowledged_by_id,
+            "acknowledged_by_name": self.acknowledged_by.full_name if self.acknowledged_by else None,
+            "work_started_at": self.work_started_at.isoformat() if self.work_started_at else None,
+            "delay_reason": self.delay_reason,
+            "last_reminder_sent_at": self.last_reminder_sent_at.isoformat() if self.last_reminder_sent_at else None,
             "expected_resolution_at": (
                 self.expected_resolution_at.isoformat()
                 if self.expected_resolution_at
@@ -282,8 +370,17 @@ class Complaint(db.Model):
             "withdrawal_reason": self.withdrawal_reason,
             "withdrawn_at": self.withdrawn_at.isoformat() if self.withdrawn_at else None,
             "sla_deadline_at": self.sla_deadline_at.isoformat() if self.sla_deadline_at else None,
-            "is_overdue": self.is_overdue,
-            "sla_remaining_seconds": self.sla_remaining_seconds,
+            "sla_status": sla["sla_stage"],
+            "sla_stage": sla["sla_stage"],
+            "is_overdue": sla["is_overdue"],
+            "is_sla_breached": sla["is_breached"],
+            "is_approaching_breach": sla["is_approaching_breach"],
+            "is_awaiting_acknowledgement": sla["is_awaiting_acknowledgement"],
+            "is_unacknowledged": sla["is_unacknowledged_24h"],
+            "resolved_within_2_days": sla["resolved_within_2_days"],
+            "elapsed_hours": sla["elapsed_hours"],
+            "unacknowledged_hours": sla["unacknowledged_hours"],
+            "sla_remaining_seconds": sla["remaining_seconds"],
             "is_escalated": bool(self.is_escalated),
             "escalated_at": self.escalated_at.isoformat() if self.escalated_at else None,
             "escalation_level": int(self.escalation_level or 0),

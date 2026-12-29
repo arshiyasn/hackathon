@@ -9,7 +9,7 @@ export function Footer() {
           <div className="md:col-span-2">
             <BrandLogo dark />
             <p className="text-sm text-slate-400 mt-4 max-w-lg leading-relaxed">
-              CivicFix AI empowers Kuppam residents to report public grievances with photo evidence and GPS
+              CivicFix AI empowers Andhra Pradesh residents to report public grievances with photo evidence and GPS
               accuracy, powered by automated verification, duplicate detection, SLA tracking, and transparent
               municipal resolution.
             </p>
@@ -27,8 +27,8 @@ export function Footer() {
         </div>
 
         <div className="border-t border-slate-800 mt-10 pt-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-          <span>© {new Date().getFullYear()} CivicFix AI — Kuppam Municipal Grievance Platform</span>
-          <span>Smarter Complaints. A Cleaner, Better Kuppam.</span>
+          <span>© {new Date().getFullYear()} CivicFix AI — Andhra Pradesh Municipal Grievance Platform</span>
+          <span>Smarter Complaints. A Cleaner, Better Andhra Pradesh.</span>
         </div>
       </div>
     </footer>

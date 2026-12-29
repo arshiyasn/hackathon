@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, CheckCheck } from 'lucide-react';
+import { AlertTriangle, Bell, CheckCheck, Clock } from 'lucide-react';
 import { platformService } from '../../services/platformService';
-import { formatRelativeTime } from '../../utils/formatters';
+import { formatDateTime, formatRelativeTime } from '../../utils/formatters';
+
+const LEVEL_STYLES = {
+  critical: 'border-l-4 border-l-red-600 bg-red-50/40',
+  high: 'border-l-4 border-l-orange-500 bg-orange-50/40',
+  warning: 'border-l-4 border-l-amber-500 bg-amber-50/40',
+  info: 'border-l-4 border-l-civic-teal bg-teal-50/30',
+};
 
 export function NotificationBell() {
   const navigate = useNavigate();
@@ -23,7 +30,7 @@ export function NotificationBell() {
 
   useEffect(() => {
     load();
-    const timer = setInterval(load, 45000);
+    const timer = setInterval(load, 30000);
     return () => clearInterval(timer);
   }, [load]);
 
@@ -84,10 +91,10 @@ export function NotificationBell() {
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl border border-civic-border shadow-elevated z-50 overflow-hidden">
+        <div className="absolute right-0 mt-2 w-80 sm:w-[420px] bg-white rounded-2xl border border-civic-border shadow-elevated z-50 overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
             <span className="font-heading font-semibold text-sm text-navy">
-              Notifications {unread > 0 ? `(${unread})` : ''}
+              Notifications {unread > 0 ? `(${unread} unread)` : ''}
             </span>
             {unread > 0 && (
               <button
@@ -101,33 +108,55 @@ export function NotificationBell() {
             )}
           </div>
 
-          <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+          <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
             {notifications.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-500">
                 No notifications yet.
               </div>
             ) : (
-              notifications.map((n) => (
-                <button
-                  key={n.id}
-                  type="button"
-                  onClick={() => handleOpenItem(n)}
-                  className={`w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors ${
-                    n.is_read ? 'bg-white' : 'bg-teal-50/40'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="font-semibold text-xs text-navy leading-snug">{n.title}</span>
-                    {!n.is_read && (
-                      <span className="w-2 h-2 rounded-full bg-civic-teal shrink-0 mt-1" />
+              notifications.map((n) => {
+                const levelStyle = n.is_read
+                  ? 'bg-white'
+                  : LEVEL_STYLES[n.alert_level] || LEVEL_STYLES.info;
+                const isUrgent = n.alert_level === 'critical' || n.alert_level === 'high';
+                return (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => handleOpenItem(n)}
+                    className={`w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors ${levelStyle}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="font-semibold text-xs text-navy leading-snug inline-flex items-center gap-1.5">
+                        {isUrgent && <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />}
+                        {n.title}
+                      </span>
+                      {!n.is_read && (
+                        <span className="w-2 h-2 rounded-full bg-civic-teal shrink-0 mt-1" />
+                      )}
+                    </div>
+                    {n.tracking_code && (
+                      <div className="text-[10px] font-mono text-civic-teal font-semibold mt-0.5">
+                        #{n.tracking_code}{n.complaint_title ? ` · ${n.complaint_title}` : ''}
+                      </div>
                     )}
-                  </div>
-                  <p className="text-xs text-slate-600 mt-0.5 line-clamp-2">{n.message}</p>
-                  <div className="text-[10px] text-slate-400 mt-1">
-                    {formatRelativeTime(n.created_at)}
-                  </div>
-                </button>
-              ))
+                    <p className="text-xs text-slate-600 mt-1 line-clamp-2">{n.message}</p>
+                    {n.action_required && !n.is_read && (
+                      <div className="text-[10px] font-semibold text-amber-800 mt-1">
+                        Action: {n.action_required}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] text-slate-400 mt-1.5">
+                      <span>{formatRelativeTime(n.created_at)}</span>
+                      {n.deadline_at && (
+                        <span className="inline-flex items-center gap-0.5 text-slate-500">
+                          <Clock className="w-3 h-3" /> Due {formatDateTime(n.deadline_at)}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
             )}
           </div>
         </div>

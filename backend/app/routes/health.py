@@ -30,13 +30,16 @@ def health_check():
     except Exception:
         db_ok = False
 
+    from app.services.sla_scheduler import get_scheduler_status
+
     clip_status = _is_clip_ready()
     return jsonify(
         {
             "status": "ok" if db_ok else "degraded",
             "service": "CivicFix AI Backend",
-            "municipality": "Kuppam",
+            "region": "Andhra Pradesh",
             "database_connected": db_ok,
+            "sla_scheduler": get_scheduler_status(),
             "ai_capabilities": {
                 "sklearn_tfidf_logreg": SKLEARN_AVAILABLE,
                 "clip_enabled": clip_status,

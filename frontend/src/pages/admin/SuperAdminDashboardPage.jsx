@@ -8,10 +8,12 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   Users,
 } from 'lucide-react';
 import { DashboardLayout } from '../../components/layout/DashboardLayout';
+import { SlaMonitoringSection } from '../../components/admin/SlaMonitoringSection';
 import { StatCard } from '../../components/common/StatCard';
 import { ErrorBanner, LoadingState } from '../../components/common/States';
 import { regionService } from '../../services/regionService';
@@ -177,6 +179,7 @@ export function SuperAdminDashboardPage() {
 
   const navItems = [
     { label: 'Platform Overview', icon: LayoutDashboard, active: tab === 'overview', onClick: () => setTab('overview') },
+    { label: 'SLA Monitoring', icon: ShieldAlert, active: tab === 'sla', onClick: () => setTab('sla') },
     { label: 'Municipalities', icon: Building2, active: tab === 'municipalities', onClick: () => setTab('municipalities') },
     { label: 'Regional Admins', icon: ShieldCheck, active: tab === 'admins', onClick: () => setTab('admins') },
     { label: 'Platform Audit Logs', icon: FileText, active: tab === 'audit', onClick: () => setTab('audit') },
@@ -255,6 +258,8 @@ export function SuperAdminDashboardPage() {
                 </div>
               </div>
             )}
+
+            {tab === 'sla' && <SlaMonitoringSection isSuperAdmin />}
 
             {tab === 'municipalities' && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

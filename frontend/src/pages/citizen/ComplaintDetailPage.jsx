@@ -313,10 +313,27 @@ export function ComplaintDetailPage() {
                     </div>
                     {complaint.sla_deadline_at && (
                       <div className="flex justify-between gap-2">
-                        <span className="text-slate-500">SLA Deadline</span>
-                        <span className={complaint.is_overdue ? 'text-red-700 font-semibold' : 'text-slate-700'}>
+                        <span className="text-slate-500">Expected Resolution</span>
+                        <span className={complaint.is_sla_breached ? 'text-red-700 font-semibold' : complaint.is_approaching_breach ? 'text-orange-700 font-semibold' : 'text-slate-700'}>
                           {formatDateTime(complaint.sla_deadline_at)}
                         </span>
+                      </div>
+                    )}
+                    {complaint.acknowledged_at && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Acknowledged</span>
+                        <span className="text-emerald-700 font-medium">{formatDateTime(complaint.acknowledged_at)}</span>
+                      </div>
+                    )}
+                    {complaint.work_started_at && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">Work Started</span>
+                        <span className="text-slate-700">{formatDateTime(complaint.work_started_at)}</span>
+                      </div>
+                    )}
+                    {complaint.delay_reason && (
+                      <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-1">
+                        <strong>Delay Reason:</strong> {complaint.delay_reason}
                       </div>
                     )}
                     {complaint.support_count > 0 && (

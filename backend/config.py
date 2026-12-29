@@ -67,6 +67,16 @@ class BaseConfig:
     # Google OAuth 2.0 (leave blank to disable until configured)
     GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
 
+    # Background SLA monitoring scheduler
+    SLA_SCHEDULER_ENABLED = os.getenv("SLA_SCHEDULER_ENABLED", "1").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    SLA_CHECK_INTERVAL_SECONDS = max(
+        15, int(os.getenv("SLA_CHECK_INTERVAL_SECONDS", "60"))
+    )
+
     DEFAULT_MUNICIPALITY = "Kuppam"
     DEFAULT_CENTER_LAT = 12.7488
     DEFAULT_CENTER_LNG = 78.3422

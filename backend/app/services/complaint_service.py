@@ -24,11 +24,12 @@ from app.services.ai_service import verify_complaint
 from app.services.audit_service import record_audit_log
 from app.services.notification_service import create_notification, notify_admins
 from app.services.queue_service import (
+    auto_route_and_assign_complaint,
     compute_queue_score,
     generate_atomic_tracking_code,
 )
 from app.services.region_service import scope_complaint_query_for_user
-from app.services.sla_service import compute_sla_deadline
+from app.services.sla_service import compute_sla_deadline, get_category_sla_hours
 
 
 def _utcnow():
@@ -89,12 +90,16 @@ def create_complaint_record(
 
     now = _utcnow()
     initial_priority = priority or "normal"
-    # Use municipality-configured SLA duration if available, else category default
+    # Always compute server-side deadline: 2-day (48h) target, 3-day (72h) max standard
+    sla_hours = get_category_sla_hours(canonical_cat, priority=initial_priority)
     if muni:
+        muni_hours = muni.get_sla_hours(initial_priority)
+        # Respect faster municipality setting, never exceed 72h AP max standard
+        effective_hours = max(12, min(72, min(muni_hours, sla_hours) if initial_priority in ("urgent", "critical", "high") else sla_hours))
         from datetime import timedelta
-        sla_deadline = now + timedelta(hours=muni.get_sla_hours(initial_priority))
+        sla_deadline = now + timedelta(hours=effective_hours)
     else:
-        sla_deadline = compute_sla_deadline(canonical_cat, now)
+        sla_deadline = compute_sla_deadline(canonical_cat, now, priority=initial_priority)
 
     complaint = Complaint(
         tracking_code=generate_tracking_code(),
@@ -164,14 +169,20 @@ def create_complaint_record(
         user_id=citizen.id,
         complaint_id=complaint.id,
         event_type="submitted",
+        alert_level="info",
         title=f"Complaint {complaint.tracking_code} Submitted",
-        message=f"Your complaint '{complaint.title}' has been received and queued for AI verification.",
+        message=f"Your complaint '{complaint.title}' has been received. Expected resolution by {sla_deadline.strftime('%Y-%m-%d %H:%M UTC')}.",
+        deadline_at=sla_deadline,
     )
     notify_admins(
         complaint_id=complaint.id,
+        municipality_id=complaint.municipality_id,
         event_type="new_complaint",
+        alert_level="info",
         title=f"New Complaint: {complaint.tracking_code}",
         message=f"{canonical_cat} reported in {muni.name if muni else 'your jurisdiction'} ({clean_address or 'location pinned'}).",
+        action_required="Review AI verification and confirm officer assignment.",
+        deadline_at=sla_deadline,
     )
     db.session.commit()
 
@@ -186,8 +197,25 @@ def create_complaint_record(
         complaint.ai_recommended_priority = verification.suggested_priority
         if not priority:
             complaint.priority = verification.suggested_priority
+            # Recalculate faster deadline if AI upgraded urgency (never push deadline later)
+            faster_deadline = compute_sla_deadline(canonical_cat, now, priority=complaint.priority)
+            if faster_deadline < complaint.sla_deadline_at:
+                complaint.sla_deadline_at = faster_deadline
+                complaint.expected_resolution_at = faster_deadline
         complaint.queue_score = compute_queue_score(complaint)
         db.session.commit()
+
+    # Stage 1: Automatic department routing & officer assignment for non-duplicate complaints.
+    # Potential duplicates remain in `pending_review` for human verification.
+    if (
+        not bool(verification.is_duplicate)
+        and complaint.department_id is None
+        and complaint.assigned_officer_id is None
+    ):
+        try:
+            auto_route_and_assign_complaint(complaint, actor_user_id=None)
+        except Exception:
+            db.session.rollback()
 
     return complaint
 
@@ -259,14 +287,28 @@ def assign_department_to_complaint(
     priority: str | None = None,
     note: str | None = None,
 ) -> Complaint:
+    now = _utcnow()
+    officer_changed = (
+        (assigned_officer.id if assigned_officer else None) != complaint.assigned_officer_id
+    )
     complaint.department_id = department.id
     complaint.assigned_officer_id = assigned_officer.id if assigned_officer else None
     if priority:
         complaint.priority = priority
+    if officer_changed or complaint.assigned_at is None:
+        complaint.assigned_at = now
+        # Fresh acknowledgement window for the newly assigned officer (history preserved in ComplaintAssignment)
+        complaint.acknowledged_at = None
+        complaint.acknowledged_by_id = None
+        complaint.ack_reminder_sent_at = None
+        complaint.ack_escalated_at = None
+        complaint.reassignment_requested = False
+        if complaint.status in ("assigned", "in_progress") and not complaint.breach_alert_sent_at and not complaint.approaching_alert_sent_at:
+            complaint.sla_status = "awaiting_acknowledgement"
     if complaint.status in ("submitted", "ai_verified", "pending_review"):
         complaint.status = "assigned"
 
-    # Maintain ComplaintAssignment audit history
+    # Maintain ComplaintAssignment audit history (previous rows preserved with is_active=False)
     ComplaintAssignment.query.filter_by(
         complaint_id=complaint.id, is_active=True
     ).update({"is_active": False})
@@ -278,6 +320,7 @@ def assign_department_to_complaint(
             assigned_by_user_id=actor.id,
             note=(note or "").strip() or None,
             is_active=True,
+            assigned_at=now,
         )
     )
 
@@ -290,8 +333,12 @@ def assign_department_to_complaint(
             user_id=assigned_officer.id,
             complaint_id=complaint.id,
             event_type="assigned",
+            alert_level="info",
             title=f"Assigned: {complaint.tracking_code}",
-            message=f"You have been assigned '{complaint.title}' ({complaint.priority} priority).",
+            message=f"You have been assigned '{complaint.title}' ({complaint.priority} priority). Please acknowledge within 12 hours.",
+            action_required="Acknowledge this complaint and start field action.",
+            responsible_name=assigned_officer.full_name,
+            deadline_at=complaint.sla_deadline_at,
         )
     else:
         default_msg = f"Assigned to {department.name} (priority: {complaint.priority})."
@@ -302,14 +349,18 @@ def assign_department_to_complaint(
             changed_by_user_id=actor.id,
             status=complaint.status,
             note=(note or "").strip() or default_msg,
+            created_at=now,
         )
     )
     create_notification(
         user_id=complaint.citizen_id,
         complaint_id=complaint.id,
         event_type="assigned",
+        alert_level="info",
         title=f"Complaint {complaint.tracking_code} Assigned",
         message=default_msg,
+        responsible_name=assigned_officer.full_name if assigned_officer else department.name,
+        deadline_at=complaint.sla_deadline_at,
     )
     record_audit_log(
         action="assign_complaint",
@@ -343,6 +394,7 @@ def update_complaint_status(
         metas[-1]["stored_filename"] if metas else None
     )
 
+    now = _utcnow()
     complaint.status = new_status
     if inspection_notes is not None:
         complaint.inspection_notes = inspection_notes.strip() or None
@@ -350,8 +402,23 @@ def update_complaint_status(
         complaint.resolution_notes = resolution_notes.strip() or None
     if primary_res:
         complaint.resolution_image_path = primary_res
+    if new_status == "in_progress" and not complaint.work_started_at:
+        complaint.work_started_at = now
+        if not complaint.acknowledged_at:
+            complaint.acknowledged_at = now
+            complaint.acknowledged_by_id = actor.id
+        if not complaint.first_response_at:
+            complaint.first_response_at = now
     if new_status == "resolved":
-        complaint.resolved_at = _utcnow()
+        complaint.resolved_at = now
+        created = complaint.created_at or now
+        complaint.sla_status = (
+            "resolved_on_time"
+            if (now - created).total_seconds() <= 72.0 * 3600.0
+            else "resolved_late"
+        )
+    elif new_status in ("rejected", "withdrawn"):
+        complaint.sla_status = new_status
     elif complaint.resolved_at is not None and new_status != "resolved":
         complaint.resolved_at = None
 
@@ -396,8 +463,11 @@ def update_complaint_status(
         user_id=complaint.citizen_id,
         complaint_id=complaint.id,
         event_type=new_status,
+        alert_level="info",
         title=f"Update on {complaint.tracking_code}: {new_status.replace('_', ' ').title()}",
         message=combined_note,
+        responsible_name=complaint.assigned_officer.full_name if complaint.assigned_officer else actor.full_name,
+        deadline_at=complaint.sla_deadline_at,
     )
     if new_status == "pending_review" and ("more info" in combined_note.lower() or "information" in combined_note.lower()):
         create_notification(

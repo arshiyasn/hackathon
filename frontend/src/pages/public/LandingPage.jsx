@@ -56,7 +56,7 @@ export function LandingPage() {
     {
       icon: MapPin,
       title: 'GPS-Pinned Reporting',
-      desc: 'Pin exact Kuppam street coordinates on OpenStreetMap alongside ward details and photograph evidence.',
+      desc: 'Pin exact Andhra Pradesh street coordinates on OpenStreetMap alongside ward details and photograph evidence.',
       color: 'text-civic-teal bg-teal-50 border-teal-100',
     },
     {
@@ -80,7 +80,7 @@ export function LandingPage() {
     {
       icon: Layers,
       title: 'Department Workflow',
-      desc: 'Admins route grievances to Kuppam municipal departments with priority tiers and real-time officer updates.',
+      desc: 'Admins route grievances to Andhra Pradesh municipal departments with priority tiers and real-time officer updates.',
       color: 'text-emerald-600 bg-emerald-50 border-emerald-100',
     },
     {
@@ -120,7 +120,7 @@ export function LandingPage() {
             <div className="lg:col-span-7 space-y-6">
               <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/10 border border-white/15 text-xs font-semibold tracking-wide text-civic-cyan">
                 <Sparkles className="w-3.5 h-3.5" />
-                Smart Governance · AI-Powered · Kuppam, Andhra Pradesh
+                Smart Governance · AI-Powered · Andhra Pradesh
               </div>
 
               <h1 className="font-heading text-4xl sm:text-5xl lg:text-[54px] font-extrabold tracking-tight leading-[1.12]">
@@ -128,7 +128,7 @@ export function LandingPage() {
               </h1>
 
               <p className="text-base sm:text-lg text-slate-200 max-w-xl leading-relaxed">
-                An AI-assisted public grievance redressal platform for Kuppam. Submit civic issues with
+                An AI-assisted public grievance redressal platform for Andhra Pradesh. Submit civic issues with
                 photo evidence and GPS pins for faster verification, department routing, and transparent tracking.
               </p>
 
@@ -161,7 +161,7 @@ export function LandingPage() {
                   />
                 </div>
                 <div className="mt-3 px-1 flex items-center justify-between text-xs text-slate-200">
-                  <span className="font-semibold">Serving Kuppam Municipality</span>
+                  <span className="font-semibold">Serving Andhra Pradesh Municipality</span>
                   <span className="text-civic-cyan font-medium">Andhra Pradesh</span>
                 </div>
               </div>
@@ -228,10 +228,10 @@ export function LandingPage() {
               About CivicFix AI
             </span>
             <h2 className="font-heading text-3xl font-bold text-navy leading-tight">
-              Smarter Complaints. A Cleaner, Better Kuppam.
+              Smarter Complaints. A Cleaner, Better Andhrapradesh.
             </h2>
             <p className="text-slate-600 leading-relaxed text-sm sm:text-base">
-              CivicFix AI bridges citizens and Kuppam municipal departments with structured, verifiable
+              CivicFix AI bridges citizens and Andhra Pradesh municipal departments with structured, verifiable
               grievance reporting. Every report is stored in a relational database with auditable AI
               verification records, status timelines, and open geographic visibility.
             </p>
@@ -425,7 +425,7 @@ export function LandingPage() {
             </h2>
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-2xl">
               To protect citizen privacy and grievance locations, the complete geospatial complaint map,
-              heatmaps, and clustering tools are restricted exclusively to authorized Kuppam municipal
+              heatmaps, and clustering tools are restricted exclusively to authorized Andhra Pradesh municipal
               officers and administrators. Citizens track only their own submitted reports.
             </p>
           </div>

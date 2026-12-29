@@ -540,11 +540,127 @@ def get_priority_history_route(identifier: str):
     )
 
 
+@complaints_bp.post("/complaints/<identifier>/acknowledge")
+@role_required("officer", "admin")
+def officer_acknowledge_complaint(identifier: str):
+    """Allow the assigned officer (or authorized admin) to formally acknowledge a complaint."""
+    from datetime import datetime, timezone
+    from app.services.notification_service import create_notification
+
+    user = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    ok, msg = can_user_access_complaint(user, complaint)
+    if not ok:
+        return jsonify({"error": msg}), 403
+    if complaint.status in ("resolved", "rejected", "withdrawn"):
+        return jsonify({"error": f"Cannot acknowledge a {complaint.status} complaint."}), 400
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if not complaint.acknowledged_at:
+        complaint.acknowledged_at = now
+        complaint.acknowledged_by_id = user.id
+    if not complaint.first_response_at:
+        complaint.first_response_at = now
+    if complaint.sla_status in ("awaiting_acknowledgement", "unacknowledged", "ack_reminder_due"):
+        complaint.sla_status = "on_track"
+    complaint.reassignment_requested = False
+
+    db.session.add(
+        ComplaintStatusHistory(
+            complaint_id=complaint.id,
+            changed_by_user_id=user.id,
+            status=complaint.status,
+            note=f"Complaint acknowledged by {user.full_name}.",
+            created_at=now,
+        )
+    )
+    create_notification(
+        user_id=complaint.citizen_id,
+        complaint_id=complaint.id,
+        event_type="acknowledged",
+        alert_level="info",
+        title=f"Complaint {complaint.tracking_code} Acknowledged",
+        message=f"Officer {user.full_name} has acknowledged your complaint and will inspect it shortly.",
+        responsible_name=user.full_name,
+        deadline_at=complaint.sla_deadline_at,
+    )
+    record_audit_log(
+        action="officer_acknowledged_complaint",
+        entity_type="complaint",
+        entity_id=complaint.tracking_code,
+        actor_user_id=user.id,
+    )
+    db.session.commit()
+    return jsonify({"message": "Complaint acknowledged.", "complaint": complaint.to_dict(include_details=True)})
+
+
+@complaints_bp.post("/complaints/<identifier>/start-work")
+@role_required("officer", "admin")
+def officer_start_work(identifier: str):
+    """Transition an acknowledged/assigned complaint to In Progress and notify citizen."""
+    from datetime import datetime, timezone
+    from app.services.notification_service import create_notification
+
+    user = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    ok, msg = can_user_access_complaint(user, complaint)
+    if not ok:
+        return jsonify({"error": msg}), 403
+    if complaint.status in ("resolved", "rejected", "withdrawn"):
+        return jsonify({"error": f"Cannot start work on a {complaint.status} complaint."}), 400
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if not complaint.acknowledged_at:
+        complaint.acknowledged_at = now
+        complaint.acknowledged_by_id = user.id
+    if not complaint.first_response_at:
+        complaint.first_response_at = now
+    if not complaint.work_started_at:
+        complaint.work_started_at = now
+    complaint.status = "in_progress"
+    if complaint.sla_status in ("awaiting_acknowledgement", "unacknowledged", "ack_reminder_due"):
+        complaint.sla_status = "on_track"
+
+    note = (request.get_json(silent=True) or {}).get("note") or f"Field work started by {user.full_name}."
+    db.session.add(
+        ComplaintStatusHistory(
+            complaint_id=complaint.id,
+            changed_by_user_id=user.id,
+            status="in_progress",
+            note=note[:500],
+            created_at=now,
+        )
+    )
+    create_notification(
+        user_id=complaint.citizen_id,
+        complaint_id=complaint.id,
+        event_type="in_progress",
+        alert_level="info",
+        title=f"Work Started: {complaint.tracking_code}",
+        message=f"Field work has begun on your complaint by {user.full_name}.",
+        responsible_name=user.full_name,
+        deadline_at=complaint.sla_deadline_at,
+    )
+    record_audit_log(
+        action="officer_started_work",
+        entity_type="complaint",
+        entity_id=complaint.tracking_code,
+        actor_user_id=user.id,
+    )
+    db.session.commit()
+    return jsonify({"message": "Work started.", "complaint": complaint.to_dict(include_details=True)})
+
+
 @complaints_bp.post("/complaints/<identifier>/accept")
 @role_required("officer", "admin")
 def officer_accept_complaint(identifier: str):
-    """Allow an assigned officer to acknowledge/accept a complaint and record first response time."""
+    """Allow an assigned officer to acknowledge/accept a complaint and start work."""
     from datetime import datetime, timezone
+    from app.services.notification_service import create_notification
 
     user = get_current_user()
     complaint = get_complaint_by_identifier(identifier)
@@ -555,10 +671,17 @@ def officer_accept_complaint(identifier: str):
         return jsonify({"error": msg}), 403
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if not complaint.acknowledged_at:
+        complaint.acknowledged_at = now
+        complaint.acknowledged_by_id = user.id
     if not complaint.first_response_at:
         complaint.first_response_at = now
+    if not complaint.work_started_at:
+        complaint.work_started_at = now
     if complaint.status == "assigned":
         complaint.status = "in_progress"
+    if complaint.sla_status in ("awaiting_acknowledgement", "unacknowledged", "ack_reminder_due"):
+        complaint.sla_status = "on_track"
     complaint.reassignment_requested = False
     db.session.add(
         ComplaintStatusHistory(
@@ -566,7 +689,18 @@ def officer_accept_complaint(identifier: str):
             changed_by_user_id=user.id,
             status=complaint.status,
             note=f"Complaint accepted by {user.full_name} for field action.",
+            created_at=now,
         )
+    )
+    create_notification(
+        user_id=complaint.citizen_id,
+        complaint_id=complaint.id,
+        event_type="acknowledged",
+        alert_level="info",
+        title=f"Complaint {complaint.tracking_code} Acknowledged & In Progress",
+        message=f"Officer {user.full_name} acknowledged your complaint and started field action.",
+        responsible_name=user.full_name,
+        deadline_at=complaint.sla_deadline_at,
     )
     record_audit_log(
         action="officer_accepted_complaint",
@@ -802,6 +936,36 @@ def change_complaint_status(identifier: str):
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         resolution_metas.append(meta)
+
+    # Officers must provide supporting evidence photo & resolution/action remarks when resolving
+    if user.role == "officer" and payload["status"] == "resolved":
+        has_existing_res_photo = bool(
+            complaint.resolution_image_path
+            or any(img.image_type == "resolution" for img in complaint.images)
+        )
+        if not resolution_metas and not has_existing_res_photo:
+            return (
+                jsonify(
+                    {
+                        "error": "Officers must upload at least one resolution photograph before marking a complaint as resolved."
+                    }
+                ),
+                400,
+            )
+        has_remarks = bool(
+            (payload.get("resolution_notes") or "").strip()
+            or (payload.get("note") or "").strip()
+            or (payload.get("inspection_notes") or "").strip()
+        )
+        if not has_remarks:
+            return (
+                jsonify(
+                    {
+                        "error": "Please provide resolution details or action remarks before marking the complaint as resolved."
+                    }
+                ),
+                400,
+            )
 
     updated = update_complaint_status(
         complaint,

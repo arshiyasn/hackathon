@@ -541,7 +541,7 @@ export function AuthPage({ defaultTab = 'login' }) {
               <BrandLogo dark />
             </Link>
             <h2 className="font-heading text-2xl font-bold mt-6 leading-snug">
-              Building a Smarter, Cleaner Kuppam Together
+              Building a Smarter, Cleaner Andhra Pradesh Together
             </h2>
             <p className="text-sm text-slate-300 mt-2 leading-relaxed">
               Sign in with JWT-secured authentication to report civic grievances, track status updates,

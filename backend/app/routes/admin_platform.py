@@ -26,7 +26,13 @@ from app.services.region_service import (
     get_authorized_ward_ids_for_municipality,
     resolve_admin_active_municipality_id,
 )
-from app.services.sla_service import check_and_escalate_overdue_complaints
+from app.services.sla_service import (
+    check_and_escalate_overdue_complaints,
+    get_sla_monitoring_summary,
+    manual_escalate_to_super_admin,
+    record_delay_reason,
+    send_sla_reminder,
+)
 from app.services.storage_service import cleanup_orphaned_files, get_storage_statistics
 from app.utils.decorators import get_current_user, role_required
 
@@ -341,6 +347,87 @@ def duplicate_review_queue():
             }
         )
     return jsonify({"duplicates": items, "total": len(items)})
+
+
+@admin_platform_bp.get("/sla/overview")
+@role_required("admin")
+def admin_sla_overview():
+    """Regional SLA monitoring overview strictly scoped to the admin's authorized municipality."""
+    user = get_current_user()
+    req_muni = request.args.get("municipality_id") or request.headers.get("X-Active-Region-Id")
+    muni_id = None
+    ward_ids = None
+    if user.role == "admin":
+        muni_id, err = resolve_admin_active_municipality_id(user, req_muni)
+        if err:
+            return jsonify({"error": err}), 403
+        ward_ids = get_authorized_ward_ids_for_municipality(user, muni_id) if muni_id else None
+    elif req_muni:
+        try:
+            muni_id = int(req_muni)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid municipality_id."}), 400
+    return jsonify(get_sla_monitoring_summary(municipality_id=muni_id, ward_ids=ward_ids))
+
+
+@admin_platform_bp.post("/complaints/<identifier>/remind")
+@role_required("admin")
+def admin_send_complaint_reminder(identifier: str):
+    from app.services.complaint_service import get_complaint_by_identifier
+    from app.services.region_service import can_user_access_complaint
+
+    actor = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    ok, msg = can_user_access_complaint(actor, complaint)
+    if not ok:
+        return jsonify({"error": msg}), 403
+    note = (request.get_json(silent=True) or {}).get("note")
+    res = send_sla_reminder(complaint, actor=actor, note=note)
+    return jsonify({"message": "SLA reminder sent.", "reminder": res})
+
+
+@admin_platform_bp.patch("/complaints/<identifier>/delay-reason")
+@role_required("admin", "officer")
+def update_complaint_delay_reason(identifier: str):
+    from app.services.complaint_service import get_complaint_by_identifier
+    from app.services.region_service import can_user_access_complaint
+
+    actor = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    ok, msg = can_user_access_complaint(actor, complaint)
+    if not ok:
+        return jsonify({"error": msg}), 403
+    reason = ((request.get_json(silent=True) or {}).get("reason") or "").strip()
+    if len(reason) < 5:
+        return jsonify({"error": "Please enter a clear delay reason (min 5 characters)."}), 400
+    updated = record_delay_reason(complaint, actor=actor, reason=reason)
+    return jsonify({"message": "Delay reason recorded.", "complaint": updated.to_dict(include_details=True)})
+
+
+@admin_platform_bp.post("/complaints/<identifier>/escalate")
+@role_required("admin")
+def admin_manual_escalate(identifier: str):
+    from app.services.complaint_service import get_complaint_by_identifier
+    from app.services.region_service import can_user_access_complaint
+
+    actor = get_current_user()
+    complaint = get_complaint_by_identifier(identifier)
+    if not complaint:
+        return jsonify({"error": "Complaint not found."}), 404
+    ok, msg = can_user_access_complaint(actor, complaint)
+    if not ok:
+        return jsonify({"error": msg}), 403
+    if complaint.status in ("resolved", "rejected", "withdrawn"):
+        return jsonify({"error": f"Cannot escalate a {complaint.status} complaint."}), 400
+    reason = ((request.get_json(silent=True) or {}).get("reason") or "").strip()
+    if len(reason) < 5:
+        return jsonify({"error": "Please provide an escalation reason (min 5 characters)."}), 400
+    esc = manual_escalate_to_super_admin(complaint, actor=actor, reason=reason)
+    return jsonify({"message": "Complaint escalated to Super Administrator.", "escalation": esc.to_dict()})
 
 
 @admin_platform_bp.post("/sla/check-escalations")

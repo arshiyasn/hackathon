@@ -285,6 +285,32 @@ export function OfficerDashboardPage() {
 
                   <p className="text-sm text-slate-700 leading-relaxed">{selected.description}</p>
 
+                  {/* Priority & SLA Deadline Summary */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs">
+                    <div>
+                      <div className="text-slate-500">Assigned Date</div>
+                      <div className="font-semibold text-navy">
+                        {selected.assigned_at ? formatDateTime(selected.assigned_at) : formatDateTime(selected.created_at)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500">Resolution Deadline</div>
+                      <div className={`font-semibold ${selected.is_sla_breached ? 'text-red-700' : selected.is_approaching_breach ? 'text-orange-700' : 'text-navy'}`}>
+                        {selected.sla_deadline_at ? formatDateTime(selected.sla_deadline_at) : '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500">Acknowledgement</div>
+                      <div className={`font-semibold ${selected.acknowledged_at ? 'text-emerald-700' : 'text-amber-700'}`}>
+                        {selected.acknowledged_at ? formatDateTime(selected.acknowledged_at) : 'Pending Ack'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-slate-500">Priority</div>
+                      <div className="mt-0.5"><PriorityBadge priority={selected.priority} /></div>
+                    </div>
+                  </div>
+
                   {selected.status === 'withdrawn' && selected.withdrawal_reason && (
                     <div className="rounded-xl bg-slate-100 border border-slate-300 p-3.5 text-sm text-slate-800">
                       <div className="text-xs font-semibold uppercase text-slate-600 mb-1">
@@ -400,13 +426,13 @@ export function OfficerDashboardPage() {
                   />
 
                   <div className="flex flex-wrap gap-2 pt-2">
-                    {selected.status === 'assigned' && (
+                    {!selected.acknowledged_at && !['resolved', 'rejected', 'withdrawn'].includes(selected.status) && (
                       <button
                         type="button"
                         onClick={async () => {
                           try {
-                            await regionService.acceptComplaint(selected.tracking_code);
-                            toast.success(`Accepted ${selected.tracking_code}.`);
+                            await regionService.acknowledgeComplaint(selected.tracking_code);
+                            toast.success(`Acknowledged ${selected.tracking_code}.`);
                             await loadComplaints();
                           } catch (err) {
                             toast.error(extractErrorMessage(err));
@@ -414,7 +440,24 @@ export function OfficerDashboardPage() {
                         }}
                         className="px-4 py-2.5 rounded-xl text-sm font-semibold text-white bg-navy hover:bg-navy-light"
                       >
-                        Accept Assignment
+                        Acknowledge Complaint
+                      </button>
+                    )}
+                    {selected.acknowledged_at && selected.status !== 'in_progress' && !['resolved', 'rejected', 'withdrawn'].includes(selected.status) && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await regionService.startWork(selected.tracking_code);
+                            toast.success(`Started work on ${selected.tracking_code}.`);
+                            await loadComplaints();
+                          } catch (err) {
+                            toast.error(extractErrorMessage(err));
+                          }
+                        }}
+                        className="px-4 py-2.5 rounded-xl text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800"
+                      >
+                        Start Work
                       </button>
                     )}
                     <button
@@ -422,7 +465,7 @@ export function OfficerDashboardPage() {
                       onClick={() => setStatusTarget(selected)}
                       className="px-5 py-2.5 rounded-xl text-sm font-semibold text-white bg-civic-teal hover:bg-civic-teal-dark"
                     >
-                      Update Status & Work Remarks
+                      Update Progress / Resolve
                     </button>
                     {!['resolved', 'rejected', 'withdrawn'].includes(selected.status) && (
                       <button

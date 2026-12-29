@@ -20,6 +20,8 @@ class ComplaintEscalation(db.Model):
         index=True,
     )
     escalation_level = db.Column(db.Integer, nullable=False, default=1)
+    stage = db.Column(db.String(40), nullable=True, index=True)
+    alert_key = db.Column(db.String(120), nullable=True, index=True)
     reason = db.Column(db.String(500), nullable=False)
     escalated_to_role = db.Column(db.String(40), nullable=False, default="admin")
     notified_officer_id = db.Column(
@@ -44,6 +46,8 @@ class ComplaintEscalation(db.Model):
             "complaint_id": self.complaint_id,
             "tracking_code": self.complaint.tracking_code if self.complaint else None,
             "escalation_level": self.escalation_level,
+            "stage": self.stage,
+            "alert_key": self.alert_key,
             "reason": self.reason,
             "escalated_to_role": self.escalated_to_role,
             "notified_officer_id": self.notified_officer_id,

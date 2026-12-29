@@ -67,7 +67,6 @@ import {
   RegionalSettingsSection,
 } from '../../components/admin/AdminRegionSections';
 import { useAuth } from '../../context/AuthContext';
-import { platformService } from '../../services/platformService';
 import { analyticsService } from '../../services/analyticsService';
 import { complaintService } from '../../services/complaintService';
 import { departmentService } from '../../services/departmentService';
@@ -205,22 +204,6 @@ export function AdminDashboardPage() {
       toast.error(extractErrorMessage(err));
     } finally {
       setActionBusy(false);
-    }
-  };
-
-  const handleDownloadSummaryReport = async () => {
-    try {
-      const report = await platformService.getSummaryReport();
-      const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `civicfix-kuppam-summary-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      toast.success('Summary report downloaded.');
-    } catch (err) {
-      toast.error(extractErrorMessage(err));
     }
   };
 
@@ -456,15 +439,6 @@ export function AdminDashboardPage() {
               ))}
             </select>
           )}
-          <button
-            type="button"
-            onClick={handleDownloadSummaryReport}
-            aria-label="Download summary report"
-            className="hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold border border-slate-300 bg-white text-navy hover:bg-slate-50"
-          >
-            <FileText className="w-4 h-4" />
-            Report
-          </button>
           <button
             type="button"
             onClick={() => exportComplaintsToCsv(filteredComplaints)}
@@ -799,7 +773,7 @@ export function AdminDashboardPage() {
               </div>
             )}
 
-            {activeTab === 'escalations' && <EscalationsSection />}
+            {activeTab === 'escalations' && <EscalationsSection municipalityId={activeRegionId} />}
 
             {activeTab === 'queue' && (
               <IntelligentQueueSection activeRegionId={activeRegionId} onChanged={loadAll} />

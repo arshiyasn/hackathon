@@ -70,6 +70,18 @@ def create_app(config_name: str | None = None) -> Flask:
     register_error_handlers(app)
     register_jwt_error_handlers(jwt)
 
+    # Start background SLA monitoring thread (auto-skipped in TESTING or outer reloader parent)
+    from app.services.sla_scheduler import start_sla_scheduler
+    start_sla_scheduler(app)
+
+    @app.cli.command("run-sla-check")
+    def run_sla_check_command():
+        """Execute one 5-stage SLA monitoring and escalation pass (for external cron/Task Scheduler)."""
+        from app.services.sla_service import run_sla_monitoring_cycle
+
+        summary = run_sla_monitoring_cycle()
+        print(f"SLA check complete: {summary}")
+
     @app.cli.command("seed-db")
     def seed_db_command():
         """Seed Andhra Pradesh base structure while preserving existing accounts and complaints."""

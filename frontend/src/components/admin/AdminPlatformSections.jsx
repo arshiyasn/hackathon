@@ -22,6 +22,7 @@ import {
 import { AuthImage } from '../common/AuthImage';
 import { PriorityBadge, StatusBadge } from '../common/Badges';
 import { EmptyState, ErrorBanner, LoadingState } from '../common/States';
+import { SlaMonitoringSection } from './SlaMonitoringSection';
 import { platformService } from '../../services/platformService';
 import { useToast } from '../../context/ToastContext';
 import { extractErrorMessage, formatDate, formatDateTime } from '../../utils/formatters';
@@ -935,144 +936,8 @@ export function SettingsSection() {
   );
 }
 
-export function EscalationsSection() {
-  const toast = useToast();
-  const [data, setData] = useState({ overdue_complaints: [], escalations: [], overdue_count: 0 });
-  const [loading, setLoading] = useState(true);
-  const [checking, setChecking] = useState(false);
-  const [error, setError] = useState('');
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const res = await platformService.getEscalations();
-      setData(res);
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const handleRunScan = async () => {
-    setChecking(true);
-    try {
-      const res = await platformService.checkSlaEscalations();
-      toast.success(
-        `Checked ${res.checked_overdue_count} overdue complaint(s). Newly escalated: ${res.newly_escalated_count}.`
-      );
-      await load();
-    } catch (err) {
-      toast.error(extractErrorMessage(err));
-    } finally {
-      setChecking(false);
-    }
-  };
-
-  if (loading) return <LoadingState message="Loading SLA overdue & escalation records..." />;
-  if (error) return <ErrorBanner message={error} onRetry={load} />;
-
-  return (
-    <div className="space-y-6">
-      <div className="bg-red-50 border border-red-200 rounded-card p-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="font-heading font-bold text-red-900 text-base flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-red-600" />
-            SLA Overdue & Escalation Monitor ({data.overdue_count} overdue)
-          </h3>
-          <p className="text-xs text-red-800 mt-0.5">
-            Automatically flags complaints exceeding their category deadline, notifies officers/citizens, and logs escalation history.
-          </p>
-        </div>
-        <button
-          type="button"
-          disabled={checking}
-          onClick={handleRunScan}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-white bg-red-600 hover:bg-red-700 disabled:opacity-60"
-        >
-          {checking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-          Run Escalation Check
-        </button>
-      </div>
-
-      <div className="space-y-3">
-        <h4 className="font-heading font-semibold text-navy text-sm">Currently Overdue Complaints</h4>
-        {data.overdue_complaints.length === 0 ? (
-          <EmptyState
-            icon={AlertTriangle}
-            title="No overdue complaints"
-            description="All active grievances are currently within their configured SLA resolution deadlines."
-          />
-        ) : (
-          <div className="bg-white rounded-card border border-civic-border shadow-card overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 border-b border-civic-border text-xs uppercase text-slate-500">
-                <tr>
-                  <th className="px-4 py-3">Tracking</th>
-                  <th className="px-4 py-3">Complaint</th>
-                  <th className="px-4 py-3">Priority</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3">Deadline</th>
-                  <th className="px-4 py-3">Escalation</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {data.overdue_complaints.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3 font-mono text-xs font-bold text-civic-teal">
-                      <Link to={`/complaints/${c.tracking_code}`} className="hover:underline">
-                        #{c.tracking_code}
-                      </Link>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="font-semibold text-navy">{c.title}</div>
-                      <div className="text-xs text-slate-500">{c.department_name || 'Unassigned'} · {c.assigned_officer_name || 'No officer'}</div>
-                    </td>
-                    <td className="px-4 py-3"><PriorityBadge priority={c.priority} /></td>
-                    <td className="px-4 py-3"><StatusBadge status={c.status} /></td>
-                    <td className="px-4 py-3 text-xs text-red-700 font-semibold whitespace-nowrap">
-                      {formatDateTime(c.sla_deadline_at)}
-                    </td>
-                    <td className="px-4 py-3 text-xs">
-                      {c.is_escalated ? (
-                        <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 font-semibold">
-                          Level {c.escalation_level}
-                        </span>
-                      ) : (
-                        <span className="text-slate-500">Pending scan</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {data.escalations.length > 0 && (
-        <div className="space-y-3">
-          <h4 className="font-heading font-semibold text-navy text-sm">Escalation History Log</h4>
-          <div className="space-y-2">
-            {data.escalations.map((e) => (
-              <div key={e.id} className="bg-white rounded-xl border border-civic-border p-3.5 text-xs flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="font-mono font-bold text-civic-teal">#{e.tracking_code}</span>{' '}
-                  <span className="font-semibold text-red-700">Level {e.escalation_level}</span> — {e.reason}
-                </div>
-                <span className="text-slate-400">{formatDateTime(e.created_at)}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
+export function EscalationsSection({ municipalityId = null }) {
+  return <SlaMonitoringSection isSuperAdmin={false} municipalityId={municipalityId} />;
 }
 
 export function OfficerPerformanceSection() {

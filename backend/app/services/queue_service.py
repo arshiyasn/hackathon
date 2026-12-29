@@ -288,15 +288,22 @@ def auto_route_and_assign_complaint(
     }
     if chosen_officer:
         update_vals["assigned_officer_id"] = chosen_officer.id
+        update_vals["assigned_at"] = now
+        update_vals["acknowledged_at"] = None
+        update_vals["acknowledged_by_id"] = None
+        update_vals["sla_status"] = "awaiting_acknowledgement"
     if complaint.status in ("submitted", "ai_verified", "pending_review"):
         update_vals["status"] = "assigned"
     if not complaint.first_response_at:
         update_vals["first_response_at"] = now
 
     muni = db.session.get(Municipality, complaint.municipality_id) if complaint.municipality_id else None
-    if muni and not complaint.expected_resolution_at:
-        from datetime import timedelta
-        update_vals["expected_resolution_at"] = now + timedelta(hours=muni.get_sla_hours(complaint.priority))
+    if not complaint.expected_resolution_at:
+        if complaint.sla_deadline_at:
+            update_vals["expected_resolution_at"] = complaint.sla_deadline_at
+        elif muni:
+            from datetime import timedelta
+            update_vals["expected_resolution_at"] = now + timedelta(hours=min(72, muni.get_sla_hours(complaint.priority)))
 
     result = db.session.execute(
         update(Complaint)
@@ -346,15 +353,22 @@ def auto_route_and_assign_complaint(
             user_id=chosen_officer.id,
             complaint_id=complaint.id,
             event_type="assigned",
+            alert_level="info",
             title=f"New Assignment: {complaint.tracking_code}",
-            message=f"'{complaint.title}' ({normalize_priority_tier(complaint.priority).upper()} priority) has been assigned to you.",
+            message=f"'{complaint.title}' ({normalize_priority_tier(complaint.priority).upper()} priority) has been assigned to you. Please acknowledge within 12 hours.",
+            action_required="Acknowledge this complaint and start field inspection.",
+            responsible_name=chosen_officer.full_name,
+            deadline_at=complaint.sla_deadline_at,
         )
     create_notification(
         user_id=complaint.citizen_id,
         complaint_id=complaint.id,
         event_type="assigned",
+        alert_level="info",
         title=f"Complaint {complaint.tracking_code} Routed",
         message=note_text,
+        responsible_name=chosen_officer.full_name if chosen_officer else dept.name,
+        deadline_at=complaint.sla_deadline_at,
     )
     record_audit_log(
         action="auto_route_assign",
