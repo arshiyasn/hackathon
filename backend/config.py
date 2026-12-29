@@ -40,6 +40,35 @@ def _resolve_upload_folder() -> str:
     return str(BASE_DIR / path)
 
 
+DEFAULT_DEV_CORS_ORIGINS = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+)
+
+PRODUCTION_FRONTEND_ORIGINS = (
+    "https://frontend-arshiya15.vercel.app",
+    "https://frontend-vert-iota-6rb3lo5z7e.vercel.app",
+)
+
+
+def _normalize_cors_origin(raw: str) -> str:
+    return raw.strip().strip('"').strip("'").rstrip("/")
+
+
+def _build_cors_origins() -> list[str]:
+    env_raw = os.getenv("CORS_ORIGINS", "")
+    parsed = [_normalize_cors_origin(o) for o in env_raw.split(",") if _normalize_cors_origin(o)]
+    candidates = parsed if parsed else list(DEFAULT_DEV_CORS_ORIGINS)
+
+    # Always allow the verified production Vercel origins (no wildcards with credentials)
+    merged: list[str] = []
+    for origin in [*candidates, *PRODUCTION_FRONTEND_ORIGINS]:
+        if origin == "*" or origin in merged:
+            continue
+        merged.append(origin)
+    return merged
+
+
 class BaseConfig:
     """Shared base configuration."""
 
@@ -60,13 +89,7 @@ class BaseConfig:
         "pool_recycle": 280,
     }
 
-    CORS_ORIGINS = [
-        origin.strip()
-        for origin in os.getenv(
-            "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
-        ).split(",")
-        if origin.strip()
-    ]
+    CORS_ORIGINS = _build_cors_origins()
 
     UPLOAD_FOLDER = _resolve_upload_folder()
     ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "webp"}

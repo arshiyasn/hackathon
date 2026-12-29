@@ -35,18 +35,24 @@ def create_app(config_name: str | None = None) -> Flask:
     db.init_app(app)
     migrate.init_app(app, db)
     jwt.init_app(app)
-    cors_origins = app.config.get("CORS_ORIGINS", ["*"])
+    cors_origins = [
+        str(origin).strip().rstrip("/")
+        for origin in app.config.get("CORS_ORIGINS", [])
+        if str(origin).strip() and str(origin).strip() != "*"
+    ]
     cors.init_app(
         app,
         resources={
             r"/api/*": {
                 "origins": cors_origins,
                 "allow_headers": ["Authorization", "Content-Type", "X-Active-Region-Id"],
+                "expose_headers": ["Content-Disposition"],
                 "methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             },
             r"/uploads/*": {
                 "origins": cors_origins,
                 "allow_headers": ["Authorization", "Content-Type", "X-Active-Region-Id"],
+                "expose_headers": ["Content-Disposition"],
                 "methods": ["GET", "OPTIONS"],
             },
         },

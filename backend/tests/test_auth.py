@@ -178,3 +178,33 @@ def test_upload_rejects_gif_disguised_as_jpg(client, citizen_headers):
     )
     assert resp.status_code == 400
     assert "unsupported image format" in resp.get_json()["error"].lower()
+
+
+def test_cors_allows_production_vercel_origins_and_preflight(client):
+    allowed_origins = [
+        "https://frontend-arshiya15.vercel.app",
+        "https://frontend-vert-iota-6rb3lo5z7e.vercel.app",
+    ]
+    for origin in allowed_origins:
+        get_resp = client.get("/api/health", headers={"Origin": origin})
+        assert get_resp.status_code == 200
+        assert get_resp.headers.get("Access-Control-Allow-Origin") == origin
+
+        preflight = client.options(
+            "/api/public/stats",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization,content-type,x-active-region-id",
+            },
+        )
+        assert preflight.status_code == 200
+        assert preflight.headers.get("Access-Control-Allow-Origin") == origin
+        allow_headers = (preflight.headers.get("Access-Control-Allow-Headers") or "").lower()
+        assert "authorization" in allow_headers
+        assert "content-type" in allow_headers
+        assert "x-active-region-id" in allow_headers
+
+    blocked_resp = client.get("/api/health", headers={"Origin": "https://evil.example.com"})
+    assert blocked_resp.headers.get("Access-Control-Allow-Origin") is None
+
