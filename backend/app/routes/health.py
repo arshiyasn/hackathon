@@ -33,13 +33,15 @@ def health_check():
     from app.services.sla_scheduler import get_scheduler_status
 
     clip_status = _is_clip_ready()
+    scheduler = get_scheduler_status()
+    scheduler["mode"] = "in_process_thread" if scheduler.get("enabled") else "external_worker"
     return jsonify(
         {
             "status": "ok" if db_ok else "degraded",
             "service": "CivicFix AI Backend",
             "region": "Andhra Pradesh",
             "database_connected": db_ok,
-            "sla_scheduler": get_scheduler_status(),
+            "sla_scheduler": scheduler,
             "ai_capabilities": {
                 "sklearn_tfidf_logreg": SKLEARN_AVAILABLE,
                 "clip_enabled": clip_status,

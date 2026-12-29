@@ -25,9 +25,12 @@ backend/.env
 backend/uploads/complaints/*
 !backend/uploads/complaints/.gitkeep
 
-# Local dev SQLite DB
+# Local dev SQLite DB & backups
 *.db
+*.db.bak*
 *.sqlite3
+*.sqlite*.bak*
+*.tar.gz
 
 # Logs & OS files
 *.log

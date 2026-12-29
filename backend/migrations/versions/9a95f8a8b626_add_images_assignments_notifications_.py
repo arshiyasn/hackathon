@@ -128,16 +128,40 @@ def upgrade():
         batch_op.create_index(batch_op.f('ix_notifications_is_read'), ['is_read'], unique=False)
         batch_op.create_index(batch_op.f('ix_notifications_user_id'), ['user_id'], unique=False)
 
+    bind = op.get_bind()
+    dialect = bind.dialect.name
     with op.batch_alter_table('complaints', schema=None) as batch_op:
         batch_op.add_column(sa.Column('ward', sa.String(length=120), nullable=True))
         batch_op.add_column(sa.Column('resolution_verified_by_citizen', sa.Boolean(), nullable=True))
         batch_op.add_column(sa.Column('withdrawal_reason', sa.Text(), nullable=True))
         batch_op.add_column(sa.Column('withdrawn_at', sa.DateTime(), nullable=True))
         batch_op.alter_column('priority',
-               existing_type=sa.VARCHAR(length=6),
-               type_=sa.Enum('low', 'medium', 'high', 'urgent', 'critical', name='complaint_priorities', native_enum=False),
+               existing_type=sa.VARCHAR(length=16),
+               type_=sa.Enum('low', 'normal', 'medium', 'high', 'urgent', 'critical', name='complaint_priorities', native_enum=False),
+               existing_nullable=False)
+        batch_op.alter_column('status',
+               existing_type=sa.VARCHAR(length=20),
+               type_=sa.Enum('submitted', 'ai_verified', 'pending_review', 'assigned', 'in_progress', 'resolved', 'rejected', 'withdrawn', name='complaint_statuses', native_enum=False),
                existing_nullable=False)
         batch_op.create_index(batch_op.f('ix_complaints_ward'), ['ward'], unique=False)
+
+    if dialect != 'sqlite':
+        insp = sa.inspect(bind)
+        for ck in insp.get_check_constraints('complaints'):
+            ck_name = ck.get('name')
+            ck_sql = (ck.get('sqltext') or '').lower()
+            if ck_name and ('priority' in ck_sql or 'status' in ck_sql):
+                op.drop_constraint(ck_name, 'complaints', type_='check')
+        op.create_check_constraint(
+            'complaint_priorities',
+            'complaints',
+            "priority IN ('low', 'normal', 'medium', 'high', 'urgent', 'critical')",
+        )
+        op.create_check_constraint(
+            'complaint_statuses',
+            'complaints',
+            "status IN ('submitted', 'ai_verified', 'pending_review', 'assigned', 'in_progress', 'resolved', 'rejected', 'withdrawn')",
+        )
 
     # ### end Alembic commands ###
 

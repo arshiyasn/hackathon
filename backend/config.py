@@ -11,11 +11,18 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
 
+def _normalize_database_url(url: str) -> str:
+    """Normalize provider-supplied PostgreSQL URLs for SQLAlchemy 2.x."""
+    if url.startswith("postgres://"):
+        return "postgresql://" + url[len("postgres://") :]
+    return url
+
+
 def _build_mysql_uri() -> str:
-    """Build a SQLAlchemy MySQL URI from environment variables."""
+    """Build a SQLAlchemy database URI from environment variables (PostgreSQL / MySQL / SQLite)."""
     explicit_url = os.getenv("DATABASE_URL")
     if explicit_url:
-        return explicit_url
+        return _normalize_database_url(explicit_url.strip())
 
     host = os.getenv("DB_HOST", "127.0.0.1")
     port = os.getenv("DB_PORT", "3306")
@@ -23,6 +30,14 @@ def _build_mysql_uri() -> str:
     user = quote_plus(os.getenv("DB_USER", "root"))
     password = quote_plus(os.getenv("DB_PASSWORD", ""))
     return f"mysql+pymysql://{user}:{password}@{host}:{port}/{name}?charset=utf8mb4"
+
+
+def _resolve_upload_folder() -> str:
+    raw = os.getenv("UPLOAD_FOLDER", "uploads/complaints").strip()
+    path = Path(raw)
+    if path.is_absolute():
+        return str(path)
+    return str(BASE_DIR / path)
 
 
 class BaseConfig:
@@ -53,9 +68,7 @@ class BaseConfig:
         if origin.strip()
     ]
 
-    UPLOAD_FOLDER = str(
-        BASE_DIR / os.getenv("UPLOAD_FOLDER", "uploads/complaints")
-    )
+    UPLOAD_FOLDER = _resolve_upload_folder()
     ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
     MAX_CONTENT_LENGTH = int(os.getenv("MAX_CONTENT_LENGTH_MB", "10")) * 1024 * 1024
 
@@ -115,6 +128,15 @@ class ProductionConfig(BaseConfig):
         if jwt_secret in insecure_defaults or len(jwt_secret) < 32:
             raise RuntimeError(
                 "ProductionConfig requires JWT_SECRET_KEY env var of at least 32 characters."
+            )
+        db_url = os.getenv("DATABASE_URL", "").strip()
+        if not db_url:
+            raise RuntimeError(
+                "ProductionConfig requires DATABASE_URL pointing to a production PostgreSQL database."
+            )
+        if db_url.lower().startswith("sqlite:"):
+            raise RuntimeError(
+                "ProductionConfig does not allow SQLite as the production database."
             )
 
 

@@ -24,7 +24,7 @@ def upgrade():
 
     with op.batch_alter_table('users', schema=None) as batch_op:
         batch_op.add_column(sa.Column('designation', sa.String(length=120), nullable=True))
-        batch_op.add_column(sa.Column('must_change_password', sa.Boolean(), server_default='0', nullable=False))
+        batch_op.add_column(sa.Column('must_change_password', sa.Boolean(), server_default=sa.false(), nullable=False))
 
     # ### end Alembic commands ###
 

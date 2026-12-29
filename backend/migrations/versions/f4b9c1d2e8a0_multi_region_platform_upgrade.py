@@ -45,7 +45,7 @@ def upgrade():
         sa.Column('postal_codes', sa.JSON(), nullable=True),
         sa.Column('contact_email', sa.String(length=160), nullable=True),
         sa.Column('contact_phone', sa.String(length=30), nullable=True),
-        sa.Column('is_active', sa.Boolean(), nullable=False, server_default=sa.text('1')),
+        sa.Column('is_active', sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column('created_at', sa.DateTime(), nullable=False),
         sa.Column('updated_at', sa.DateTime(), nullable=False),
         sa.PrimaryKeyConstraint('id'),
@@ -73,7 +73,7 @@ def upgrade():
         sa.Column('radius_km', sa.Float(), nullable=True),
         sa.Column('boundary_geojson', sa.JSON(), nullable=True),
         sa.Column('postal_codes', sa.JSON(), nullable=True),
-        sa.Column('is_active', sa.Boolean(), nullable=False, server_default=sa.text('1')),
+        sa.Column('is_active', sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column('created_at', sa.DateTime(), nullable=False),
         sa.ForeignKeyConstraint(['municipality_id'], ['municipalities.id'], name='fk_region_wards_municipality_id', ondelete='CASCADE'),
         sa.ForeignKeyConstraint(['parent_ward_id'], ['region_wards.id'], name='fk_region_wards_parent_id', ondelete='SET NULL'),
@@ -197,9 +197,9 @@ def upgrade():
         batch_op.add_column(sa.Column('postal_code', sa.String(length=30), nullable=True))
         batch_op.add_column(sa.Column('home_latitude', sa.Float(), nullable=True))
         batch_op.add_column(sa.Column('home_longitude', sa.Float(), nullable=True))
-        batch_op.add_column(sa.Column('region_verified', sa.Boolean(), nullable=False, server_default=sa.text('0')))
+        batch_op.add_column(sa.Column('region_verified', sa.Boolean(), nullable=False, server_default=sa.false()))
         batch_op.add_column(sa.Column('region_verified_at', sa.DateTime(), nullable=True))
-        batch_op.add_column(sa.Column('is_available', sa.Boolean(), nullable=False, server_default=sa.text('1')))
+        batch_op.add_column(sa.Column('is_available', sa.Boolean(), nullable=False, server_default=sa.true()))
         batch_op.add_column(sa.Column('last_login_at', sa.DateTime(), nullable=True))
         batch_op.add_column(sa.Column('failed_login_attempts', sa.Integer(), nullable=False, server_default=sa.text('0')))
         batch_op.add_column(sa.Column('locked_until', sa.DateTime(), nullable=True))
@@ -214,6 +214,26 @@ def upgrade():
                 type_=sa.Enum('citizen', 'officer', 'admin', 'super_admin', name='user_roles', native_enum=False),
                 existing_nullable=False,
             )
+        else:
+            batch_op.alter_column(
+                'role',
+                existing_type=sa.String(length=20),
+                type_=sa.String(length=20),
+                existing_nullable=False,
+            )
+
+    if dialect != 'sqlite':
+        insp = sa.inspect(bind)
+        for ck in insp.get_check_constraints('users'):
+            ck_name = ck.get('name')
+            ck_sql = (ck.get('sqltext') or '').lower()
+            if ck_name and 'role' in ck_sql:
+                op.drop_constraint(ck_name, 'users', type_='check')
+        op.create_check_constraint(
+            'user_roles',
+            'users',
+            "role IN ('citizen', 'officer', 'admin', 'super_admin')",
+        )
 
     # 8. Alter departments table (multi-region non-unique name/slug across municipalities)
     if dialect == 'sqlite':
@@ -247,9 +267,22 @@ def upgrade():
         op.execute('CREATE INDEX ix_departments_slug ON departments (slug)')
         op.execute('PRAGMA foreign_keys=ON')
     else:
+        insp = sa.inspect(bind)
+        for uq in insp.get_unique_constraints('departments'):
+            uq_name = uq.get('name')
+            cols = set(uq.get('column_names') or [])
+            if uq_name and ('name' in cols or 'slug' in cols):
+                op.drop_constraint(uq_name, 'departments', type_='unique')
+        for idx in insp.get_indexes('departments'):
+            if idx.get('name') == 'ix_departments_slug' and idx.get('unique'):
+                op.drop_index('ix_departments_slug', table_name='departments')
+        existing_idx_names = {i.get('name') for i in sa.inspect(bind).get_indexes('departments')}
         with op.batch_alter_table('departments', schema=None) as batch_op:
             batch_op.add_column(sa.Column('municipality_id', sa.Integer(), nullable=True))
-            batch_op.create_index('ix_departments_municipality_id', ['municipality_id'], unique=False)
+            if 'ix_departments_municipality_id' not in existing_idx_names:
+                batch_op.create_index('ix_departments_municipality_id', ['municipality_id'], unique=False)
+            if 'ix_departments_slug' not in existing_idx_names:
+                batch_op.create_index('ix_departments_slug', ['slug'], unique=False)
             batch_op.create_foreign_key('fk_departments_municipality_id', 'municipalities', ['municipality_id'], ['id'], ondelete='SET NULL')
 
     # 9. Alter complaints table
@@ -264,15 +297,15 @@ def upgrade():
         batch_op.add_column(sa.Column('postal_code', sa.String(length=30), nullable=True))
         batch_op.add_column(sa.Column('citizen_priority', sa.String(length=24), nullable=True))
         batch_op.add_column(sa.Column('ai_recommended_priority', sa.String(length=24), nullable=True))
-        batch_op.add_column(sa.Column('final_priority_approved', sa.Boolean(), nullable=False, server_default=sa.text('0')))
+        batch_op.add_column(sa.Column('final_priority_approved', sa.Boolean(), nullable=False, server_default=sa.false()))
         batch_op.add_column(sa.Column('priority_approved_by_id', sa.Integer(), nullable=True))
         batch_op.add_column(sa.Column('priority_approved_at', sa.DateTime(), nullable=True))
-        batch_op.add_column(sa.Column('location_validated', sa.Boolean(), nullable=False, server_default=sa.text('1')))
+        batch_op.add_column(sa.Column('location_validated', sa.Boolean(), nullable=False, server_default=sa.true()))
         batch_op.add_column(sa.Column('location_validation_method', sa.String(length=40), nullable=True))
         batch_op.add_column(sa.Column('first_response_at', sa.DateTime(), nullable=True))
         batch_op.add_column(sa.Column('expected_resolution_at', sa.DateTime(), nullable=True))
         batch_op.add_column(sa.Column('queue_score', sa.Float(), nullable=False, server_default=sa.text('0')))
-        batch_op.add_column(sa.Column('reassignment_requested', sa.Boolean(), nullable=False, server_default=sa.text('0')))
+        batch_op.add_column(sa.Column('reassignment_requested', sa.Boolean(), nullable=False, server_default=sa.false()))
         batch_op.add_column(sa.Column('reassignment_request_reason', sa.String(length=500), nullable=True))
         batch_op.create_index('ix_complaints_municipality_id', ['municipality_id'], unique=False)
         batch_op.create_index('ix_complaints_ward_id', ['ward_id'], unique=False)

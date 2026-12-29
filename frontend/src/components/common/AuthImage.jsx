@@ -2,6 +2,19 @@ import { useEffect, useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import api from '../../services/api';
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '/api').trim();
+
+function resolveUploadOrigin() {
+  if (/^https?:\/\//i.test(API_BASE_URL)) {
+    try {
+      return new URL(API_BASE_URL).origin;
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
 /**
  * Loads protected complaint images using JWT Authorization headers via Axios blob
  * instead of exposing tokens in URL query strings.
@@ -33,10 +46,10 @@ export function AuthImage({ src, alt = 'Complaint photograph', className = '' })
     let cancelled = false;
     let localUrl = '';
 
-    // Route /uploads/* through root origin (not /api baseURL) using the Axios interceptor
-    const requestUrl = src.startsWith('/uploads/') ? src : src;
+    // Route /uploads/* to the backend API origin (cross-origin in production, Vite proxy in dev)
+    const uploadOrigin = resolveUploadOrigin();
     api
-      .get(requestUrl, { baseURL: '', responseType: 'blob' })
+      .get(src, { baseURL: uploadOrigin, responseType: 'blob' })
       .then((res) => {
         if (cancelled) return;
         localUrl = URL.createObjectURL(res.data);
