@@ -1,0 +1,279 @@
+"""Complaint SQLAlchemy model."""
+
+from datetime import datetime, timezone
+
+from app.extensions import db
+
+COMPLAINT_PRIORITIES = ("low", "medium", "high", "urgent", "critical")
+COMPLAINT_STATUSES = (
+    "submitted",
+    "ai_verified",
+    "pending_review",
+    "assigned",
+    "in_progress",
+    "resolved",
+    "rejected",
+    "withdrawn",
+)
+
+
+def utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+class Complaint(db.Model):
+    __tablename__ = "complaints"
+
+    id = db.Column(db.Integer, primary_key=True)
+    tracking_code = db.Column(db.String(32), nullable=False, unique=True, index=True)
+    citizen_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    department_id = db.Column(
+        db.Integer,
+        db.ForeignKey("departments.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    assigned_officer_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    category = db.Column(db.String(80), nullable=False, index=True)
+    title = db.Column(db.String(180), nullable=False)
+    description = db.Column(db.Text, nullable=False)
+    image_path = db.Column(db.String(255), nullable=True)
+    image_phash = db.Column(db.String(64), nullable=True, index=True)
+    latitude = db.Column(db.Numeric(10, 7), nullable=False)
+    longitude = db.Column(db.Numeric(10, 7), nullable=False)
+    address_label = db.Column(db.String(255), nullable=True)
+    ward = db.Column(db.String(120), nullable=True, index=True)
+    priority = db.Column(
+        db.Enum(*COMPLAINT_PRIORITIES, name="complaint_priorities", native_enum=False),
+        nullable=False,
+        default="medium",
+        index=True,
+    )
+    status = db.Column(
+        db.Enum(*COMPLAINT_STATUSES, name="complaint_statuses", native_enum=False),
+        nullable=False,
+        default="submitted",
+        index=True,
+    )
+    inspection_notes = db.Column(db.Text, nullable=True)
+    resolution_notes = db.Column(db.Text, nullable=True)
+    resolution_image_path = db.Column(db.String(255), nullable=True)
+    resolution_verified_by_citizen = db.Column(db.Boolean, nullable=True)
+    withdrawal_reason = db.Column(db.Text, nullable=True)
+    withdrawn_at = db.Column(db.DateTime, nullable=True)
+    sla_deadline_at = db.Column(db.DateTime, nullable=True, index=True)
+    is_escalated = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    escalated_at = db.Column(db.DateTime, nullable=True)
+    escalation_level = db.Column(db.Integer, nullable=False, default=0)
+    escalation_reason = db.Column(db.String(500), nullable=True)
+    priority_override_reason = db.Column(db.String(500), nullable=True)
+    priority_overridden_by_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", name="fk_complaints_priority_overridden_by", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reopened_count = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime, nullable=False, default=utcnow, index=True)
+    updated_at = db.Column(db.DateTime, nullable=False, default=utcnow, onupdate=utcnow)
+    resolved_at = db.Column(db.DateTime, nullable=True)
+
+    citizen = db.relationship("User", back_populates="complaints", foreign_keys=[citizen_id])
+    assigned_officer = db.relationship("User", foreign_keys=[assigned_officer_id])
+    priority_overridden_by = db.relationship("User", foreign_keys=[priority_overridden_by_id])
+    department = db.relationship("Department", back_populates="complaints")
+    verifications = db.relationship(
+        "AIVerification",
+        back_populates="complaint",
+        foreign_keys="AIVerification.complaint_id",
+        order_by="desc(AIVerification.verified_at)",
+        cascade="all, delete-orphan",
+    )
+    status_history = db.relationship(
+        "ComplaintStatusHistory",
+        back_populates="complaint",
+        order_by="asc(ComplaintStatusHistory.created_at)",
+        cascade="all, delete-orphan",
+    )
+    images = db.relationship(
+        "ComplaintImage",
+        back_populates="complaint",
+        order_by="asc(ComplaintImage.created_at)",
+        cascade="all, delete-orphan",
+    )
+    assignments = db.relationship(
+        "ComplaintAssignment",
+        back_populates="complaint",
+        order_by="desc(ComplaintAssignment.assigned_at)",
+        cascade="all, delete-orphan",
+    )
+    feedbacks = db.relationship(
+        "Feedback",
+        back_populates="complaint",
+        order_by="desc(Feedback.created_at)",
+        cascade="all, delete-orphan",
+    )
+    supports = db.relationship(
+        "ComplaintSupport",
+        back_populates="complaint",
+        cascade="all, delete-orphan",
+    )
+    escalations = db.relationship(
+        "ComplaintEscalation",
+        back_populates="complaint",
+        order_by="desc(ComplaintEscalation.created_at)",
+        cascade="all, delete-orphan",
+    )
+
+    @property
+    def is_overdue(self) -> bool:
+        if not self.sla_deadline_at:
+            return False
+        if self.status in ("resolved", "rejected", "withdrawn"):
+            return False
+        return utcnow() > self.sla_deadline_at
+
+    @property
+    def sla_remaining_seconds(self) -> int | None:
+        if not self.sla_deadline_at:
+            return None
+        if self.status in ("resolved", "rejected", "withdrawn"):
+            return 0
+        return int((self.sla_deadline_at - utcnow()).total_seconds())
+
+    @property
+    def latest_verification(self):
+        return self.verifications[0] if self.verifications else None
+
+    @property
+    def image_url(self) -> str | None:
+        if not self.image_path:
+            return None
+        if self.image_path.startswith(("http://", "https://", "/")):
+            return self.image_path
+        return f"/uploads/complaints/{self.image_path}"
+
+    @property
+    def resolution_image_url(self) -> str | None:
+        if not self.resolution_image_path:
+            return None
+        if self.resolution_image_path.startswith(("http://", "https://", "/")):
+            return self.resolution_image_path
+        return f"/uploads/complaints/{self.resolution_image_path}"
+
+    def to_dict(self, include_details: bool = False) -> dict:
+        latest = self.latest_verification
+        evidence_imgs = [img.to_dict() for img in self.images if img.image_type == "evidence"]
+        resolution_imgs = [img.to_dict() for img in self.images if img.image_type == "resolution"]
+        primary_img_url = evidence_imgs[0]["url"] if evidence_imgs else self.image_url
+        primary_res_url = resolution_imgs[-1]["url"] if resolution_imgs else self.resolution_image_url
+        latest_feedback = self.feedbacks[0].to_dict() if self.feedbacks else None
+
+        data = {
+            "id": self.id,
+            "tracking_code": self.tracking_code,
+            "citizen_id": self.citizen_id,
+            "citizen_name": self.citizen.full_name if self.citizen else None,
+            "department_id": self.department_id,
+            "department_name": self.department.name if self.department else None,
+            "assigned_officer_id": self.assigned_officer_id,
+            "assigned_officer_name": (
+                self.assigned_officer.full_name if self.assigned_officer else None
+            ),
+            "category": self.category,
+            "title": self.title,
+            "description": self.description,
+            "image_path": self.image_path,
+            "image_url": primary_img_url,
+            "images": evidence_imgs,
+            "resolution_images": resolution_imgs,
+            "latitude": float(self.latitude),
+            "longitude": float(self.longitude),
+            "address_label": self.address_label,
+            "ward": self.ward,
+            "priority": self.priority,
+            "status": self.status,
+            "inspection_notes": self.inspection_notes,
+            "resolution_notes": self.resolution_notes,
+            "resolution_image_path": self.resolution_image_path,
+            "resolution_image_url": primary_res_url,
+            "resolution_verified_by_citizen": self.resolution_verified_by_citizen,
+            "requires_citizen_confirmation": (
+                self.status == "resolved" and self.resolution_verified_by_citizen is not True
+            ),
+            "withdrawal_reason": self.withdrawal_reason,
+            "withdrawn_at": self.withdrawn_at.isoformat() if self.withdrawn_at else None,
+            "sla_deadline_at": self.sla_deadline_at.isoformat() if self.sla_deadline_at else None,
+            "is_overdue": self.is_overdue,
+            "sla_remaining_seconds": self.sla_remaining_seconds,
+            "is_escalated": bool(self.is_escalated),
+            "escalated_at": self.escalated_at.isoformat() if self.escalated_at else None,
+            "escalation_level": int(self.escalation_level or 0),
+            "escalation_reason": self.escalation_reason,
+            "priority_override_reason": self.priority_override_reason,
+            "reopened_count": int(self.reopened_count or 0),
+            "support_count": len(self.supports),
+            "feedback": latest_feedback,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+            "resolved_at": self.resolved_at.isoformat() if self.resolved_at else None,
+            "ai_verification": latest.to_dict() if latest else None,
+        }
+        if include_details:
+            data["verification_history"] = [v.to_dict() for v in self.verifications]
+            data["status_history"] = [h.to_dict() for h in self.status_history]
+            data["assignments"] = [a.to_dict() for a in self.assignments]
+            data["escalations"] = [e.to_dict() for e in self.escalations]
+        return data
+
+    def to_geojson_feature(self, include_staff_details: bool = True) -> dict:
+        latest = self.latest_verification
+        evidence_imgs = [img.to_dict() for img in self.images if img.image_type == "evidence"]
+        primary_img_url = evidence_imgs[0]["url"] if evidence_imgs else self.image_url
+        props = {
+            "id": self.id,
+            "tracking_code": self.tracking_code,
+            "title": self.title,
+            "description": self.description,
+            "category": self.category,
+            "status": self.status,
+            "priority": self.priority,
+            "address_label": self.address_label,
+            "ward": self.ward,
+            "department_id": self.department_id,
+            "department_name": self.department.name if self.department else None,
+            "image_url": primary_img_url,
+            "images": evidence_imgs,
+            "is_verified": bool(latest.is_verified) if latest else False,
+            "confidence_score": round(latest.confidence_score, 4) if latest else None,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+            "sla_deadline_at": self.sla_deadline_at.isoformat() if self.sla_deadline_at else None,
+            "is_overdue": self.is_overdue,
+            "is_escalated": bool(self.is_escalated),
+            "support_count": len(self.supports),
+            "withdrawal_reason": self.withdrawal_reason,
+        }
+        if include_staff_details:
+            props["assigned_officer_id"] = self.assigned_officer_id
+            props["assigned_officer_name"] = (
+                self.assigned_officer.full_name if self.assigned_officer else None
+            )
+            props["resolution_image_url"] = self.resolution_image_url
+        return {
+            "type": "Feature",
+            "geometry": {
+                "type": "Point",
+                "coordinates": [float(self.longitude), float(self.latitude)],
+            },
+            "properties": props,
+        }

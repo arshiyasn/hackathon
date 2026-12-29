@@ -1,0 +1,116 @@
+"""Configuration classes for the CivicFix AI Flask backend."""
+
+import os
+from datetime import timedelta
+from pathlib import Path
+from urllib.parse import quote_plus
+
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
+
+
+def _build_mysql_uri() -> str:
+    """Build a SQLAlchemy MySQL URI from environment variables."""
+    explicit_url = os.getenv("DATABASE_URL")
+    if explicit_url:
+        return explicit_url
+
+    host = os.getenv("DB_HOST", "127.0.0.1")
+    port = os.getenv("DB_PORT", "3306")
+    name = os.getenv("DB_NAME", "civicfix_kuppam")
+    user = quote_plus(os.getenv("DB_USER", "root"))
+    password = quote_plus(os.getenv("DB_PASSWORD", ""))
+    return f"mysql+pymysql://{user}:{password}@{host}:{port}/{name}?charset=utf8mb4"
+
+
+class BaseConfig:
+    """Shared base configuration."""
+
+    SECRET_KEY = os.getenv("SECRET_KEY", "dev-only-change-secret-key")
+    JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "dev-only-change-jwt-secret")
+    JWT_ACCESS_TOKEN_EXPIRES = timedelta(
+        minutes=int(os.getenv("JWT_ACCESS_TOKEN_EXPIRES_MINUTES", "60"))
+    )
+    JWT_REFRESH_TOKEN_EXPIRES = timedelta(
+        days=int(os.getenv("JWT_REFRESH_TOKEN_EXPIRES_DAYS", "7"))
+    )
+    JWT_TOKEN_LOCATION = ["headers"]
+
+    SQLALCHEMY_DATABASE_URI = _build_mysql_uri()
+    SQLALCHEMY_TRACK_MODIFICATIONS = False
+    SQLALCHEMY_ENGINE_OPTIONS = {
+        "pool_pre_ping": True,
+        "pool_recycle": 280,
+    }
+
+    CORS_ORIGINS = [
+        origin.strip()
+        for origin in os.getenv(
+            "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+        ).split(",")
+        if origin.strip()
+    ]
+
+    UPLOAD_FOLDER = str(
+        BASE_DIR / os.getenv("UPLOAD_FOLDER", "uploads/complaints")
+    )
+    ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
+    MAX_CONTENT_LENGTH = int(os.getenv("MAX_CONTENT_LENGTH_MB", "10")) * 1024 * 1024
+
+    AI_CONFIDENCE_THRESHOLD = float(os.getenv("AI_CONFIDENCE_THRESHOLD", "0.65"))
+    AI_DUPLICATE_HASH_DISTANCE = int(os.getenv("AI_DUPLICATE_HASH_DISTANCE", "8"))
+    AI_DUPLICATE_RADIUS_METERS = int(os.getenv("AI_DUPLICATE_RADIUS_METERS", "150"))
+    AI_MODEL_MODE = os.getenv("AI_MODEL_MODE", "hybrid")
+
+    # Google OAuth 2.0 (leave blank to disable until configured)
+    GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+
+    DEFAULT_MUNICIPALITY = "Kuppam"
+    DEFAULT_CENTER_LAT = 12.7488
+    DEFAULT_CENTER_LNG = 78.3422
+
+
+class DevelopmentConfig(BaseConfig):
+    DEBUG = True
+
+
+class TestingConfig(BaseConfig):
+    TESTING = True
+    DEBUG = True
+    SQLALCHEMY_DATABASE_URI = os.getenv(
+        "TEST_DATABASE_URL", "sqlite:///:memory:"
+    )
+
+
+class ProductionConfig(BaseConfig):
+    DEBUG = False
+
+    @classmethod
+    def validate_secrets(cls) -> None:
+        insecure_defaults = {
+            "",
+            "dev-only-change-secret-key",
+            "dev-only-change-jwt-secret",
+            "replace-with-a-strong-random-secret-key",
+            "replace-with-a-strong-random-jwt-secret",
+        }
+        secret = os.getenv("SECRET_KEY", "")
+        jwt_secret = os.getenv("JWT_SECRET_KEY", "")
+        if secret in insecure_defaults or len(secret) < 32:
+            raise RuntimeError(
+                "ProductionConfig requires SECRET_KEY env var of at least 32 characters."
+            )
+        if jwt_secret in insecure_defaults or len(jwt_secret) < 32:
+            raise RuntimeError(
+                "ProductionConfig requires JWT_SECRET_KEY env var of at least 32 characters."
+            )
+
+
+CONFIG_MAP = {
+    "development": DevelopmentConfig,
+    "testing": TestingConfig,
+    "production": ProductionConfig,
+    "default": DevelopmentConfig,
+}

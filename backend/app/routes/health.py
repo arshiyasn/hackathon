@@ -1,0 +1,46 @@
+"""Health check endpoint."""
+
+from flask import Blueprint, jsonify
+from sqlalchemy import text
+
+from app.ai.clip_classifier import CLIPClassifier
+from app.ai.nlp_classifier import SKLEARN_AVAILABLE
+from app.extensions import db
+
+health_bp = Blueprint("health", __name__, url_prefix="/api")
+
+
+def _is_clip_ready() -> bool:
+    if not CLIPClassifier().enabled:
+        return False
+    try:
+        import torch  # noqa: F401
+        import transformers  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
+@health_bp.get("/health")
+def health_check():
+    db_ok = True
+    try:
+        db.session.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+
+    clip_status = _is_clip_ready()
+    return jsonify(
+        {
+            "status": "ok" if db_ok else "degraded",
+            "service": "CivicFix AI Backend",
+            "municipality": "Kuppam",
+            "database_connected": db_ok,
+            "ai_capabilities": {
+                "sklearn_tfidf_logreg": SKLEARN_AVAILABLE,
+                "clip_enabled": clip_status,
+                "clip_model": "openai/clip-vit-base-patch32",
+            },
+        }
+    ), (200 if db_ok else 503)

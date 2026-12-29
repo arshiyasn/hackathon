@@ -1,0 +1,55 @@
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/dist-ssr/
+*.local
+
+# Python / Backend
+__pycache__/
+*.py[cod]
+*$py.class
+backend/.venv/
+backend/venv/
+.venv/
+venv/
+.pytest_cache/
+instance/
+
+# Environment variables
+.env
+frontend/.env
+backend/.env
+!*.env.example
+
+# Uploaded user files (keep folder structure)
+backend/uploads/complaints/*
+!backend/uploads/complaints/.gitkeep
+
+# Local dev SQLite DB
+*.db
+*.sqlite3
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDEs
+.vscode/
+.idea/
+
+# Additional security exclusions
+*.db
+*.sqlite
+*.sqlite3
+uploads/
+backend/uploads/
+frontend/uploads/
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+yukthi/
